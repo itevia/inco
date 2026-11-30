@@ -26,11 +26,18 @@ func main() {
 					return runUploads()
 				},
 			},
+			{
+				Name:  "pull",
+				Usage: "use config to download artifacts into packages/<package>/<id>/",
+				Action: func(context.Context, *cli.Command) error {
+					return runPull()
+				},
+			},
 		},
 		Name:  "inco",
 		Usage: "make groovy script manipulation easy",
 		Action: func(context.Context, *cli.Command) error {
-			fmt.Println("inco !")
+			fmt.Println("inco !!")
 			return nil
 		},
 	}

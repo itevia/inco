@@ -291,3 +291,48 @@ func newMockedHTTPClient(responses []mockedResponse) *httpClientMock {
 		responses: responses,
 	}
 }
+
+func TestBuildDownloadArtifactRequest(t *testing.T) {
+	_, err := buildDownloadArtifactRequest(tapiBadURL, Artifact{ID: "x", Version: "active"}, "myaccesstoken")
+	require.Error(t, err)
+	request, err := buildDownloadArtifactRequest(tapiURL, Artifact{ID: "x", Package: "p", Version: "active"}, "myaccesstoken")
+	require.NoError(t, err)
+	require.Equal(t, http.MethodGet, request.Method)
+	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='x',Version='active')/$value", request.URL.RequestURI())
+	require.Equal(t, "Bearer myaccesstoken", request.Header.Get("Authorization"))
+}
+
+func TestBTPClientDownloadArtifact(t *testing.T) {
+	artifact := Artifact{ID: "iid", Package: "pkg", Version: "active"}
+	t.Run("NoAccessToken", func(t *testing.T) {
+		client := NewBTPClient(nil, ttokenURL, tapiURL, tclientID, tclientSecret)
+		_, err := client.DownloadArtifact(artifact)
+		require.ErrorIs(t, err, ErrNoAccessToken)
+	})
+	t.Run("FailBuildRequest", func(t *testing.T) {
+		client := NewBTPClient(newMockedHTTPClient(nil), ttokenURL, tapiBadURL, tclientID, tclientSecret)
+		client.accessToken = "myaccesstoken"
+		_, err := client.DownloadArtifact(artifact)
+		require.Error(t, err)
+	})
+	t.Run("FailHttpDo", func(t *testing.T) {
+		client := NewBTPClient(newMockedHTTPClient([]mockedResponse{{err: fmt.Errorf("http do send")}}), ttokenURL, tapiURL, tclientID, tclientSecret)
+		client.accessToken = "myaccesstoken"
+		_, err := client.DownloadArtifact(artifact)
+		require.ErrorContains(t, err, "http do send")
+	})
+	t.Run("FailInvalidResponseStatus", func(t *testing.T) {
+		client := NewBTPClient(newMockedHTTPClient([]mockedResponse{{res: &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(bytes.NewReader([]byte(`not found`)))}}}), ttokenURL, tapiURL, tclientID, tclientSecret)
+		client.accessToken = "myaccesstoken"
+		_, err := client.DownloadArtifact(artifact)
+		require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+		require.ErrorContains(t, err, "not found")
+	})
+	t.Run("Valid", func(t *testing.T) {
+		client := NewBTPClient(newMockedHTTPClient([]mockedResponse{{res: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader([]byte(`zipdata`)))}}}), ttokenURL, tapiURL, tclientID, tclientSecret)
+		client.accessToken = "myaccesstoken"
+		data, err := client.DownloadArtifact(artifact)
+		require.NoError(t, err)
+		require.Equal(t, []byte(`zipdata`), data)
+	})
+}

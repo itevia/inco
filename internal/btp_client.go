@@ -11,13 +11,14 @@ import (
 )
 
 const (
-	tokenURLGrantType = "%s?grant_type=client_credentials"
-	updateScriptURL   = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$links/Resources(Name='%s',ResourceType='%s')"
-	fetchCSRFTokenURL = "%s/api/v1/"
-	contentType       = "Content-Type"
-	applicationJSON   = "application/json"
-	xcsrfToken        = "x-csrf-token"
-	xcsrfFetch        = "fetch"
+	tokenURLGrantType   = "%s?grant_type=client_credentials"
+	updateScriptURL     = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$links/Resources(Name='%s',ResourceType='%s')"
+	fetchCSRFTokenURL   = "%s/api/v1/"
+	downloadArtifactURL = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$value"
+	contentType         = "Content-Type"
+	applicationJSON     = "application/json"
+	xcsrfToken          = "x-csrf-token"
+	xcsrfFetch          = "fetch"
 )
 
 var (
@@ -43,6 +44,12 @@ type IBTPClient interface {
 	UpdateIflowResource(data []byte, iflow Iflow, script Script) error
 }
 
+// IArtifactDownloader downloads Integration Suite designtime artifacts.
+type IArtifactDownloader interface {
+	RequestToken() error
+	DownloadArtifact(artifact Artifact) ([]byte, error)
+}
+
 type httpClient interface {
 	Do(*http.Request) (*http.Response, error)
 }
@@ -66,6 +73,9 @@ func (c *BTPClient) RequestToken() error {
 	res, err := c.hc.Do(req)
 	if err != nil {
 		return err
+	}
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: %d - failed to authenticate", ErrUnexpectedStatusCode, res.StatusCode)
 	}
 	accessToken, err := getAccessTokenFromResponse(res)
 	if err != nil {
@@ -122,6 +132,30 @@ func (c *BTPClient) UpdateIflowResource(data []byte, iflow Iflow, script Script)
 	return nil
 }
 
+// DownloadArtifact downloads the iFlow content (zip) at the artifact version.
+func (c *BTPClient) DownloadArtifact(artifact Artifact) ([]byte, error) {
+	if c.accessToken == "" {
+		return nil, fmt.Errorf("%w: request access token first", ErrNoAccessToken)
+	}
+	request, err := buildDownloadArtifactRequest(c.apiURL, artifact, c.accessToken)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.hc.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: %d - %s", ErrUnexpectedStatusCode, res.StatusCode, body)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading artifact content: %w", err)
+	}
+	return body, nil
+}
+
 // buildOauth2AuthRequest creates http request with BasicAuth authentication.
 func buildOauth2AuthRequest(tokenURL, clientID, clientSecret string) (*http.Request, error) {
 	url := fmt.Sprintf(tokenURLGrantType, tokenURL)
@@ -170,6 +204,16 @@ func buildUpdateResourceRequest(apiURL string, iflow Iflow, script Script, paylo
 	}
 	request.Header.Add(contentType, applicationJSON)
 	request.Header.Add(xcsrfToken, token)
+	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
+	return request, nil
+}
+
+func buildDownloadArtifactRequest(apiURL string, artifact Artifact, accessToken string) (*http.Request, error) {
+	url := fmt.Sprintf(downloadArtifactURL, apiURL, artifact.ID, artifact.Version)
+	request, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
 	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 	return request, nil
 }
