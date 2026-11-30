@@ -16,7 +16,8 @@ const (
 	ENV_CPI_TOKEN_URL = "CPI_TOKEN_URL"
 	ENV_CPI_API_URL   = "CPI_API_URL"
 
-	timeout = time.Second * 10
+	timeout         = time.Second * 10
+	downloadTimeout = time.Second * 60
 )
 
 const configPath = "inco.yaml"
@@ -33,24 +34,48 @@ func runTests() error {
 	return nil
 }
 
-func runUploads() error {
+// loadConfigWithEnv reads the manifest and completes it with CPI env variables.
+func loadConfigWithEnv() (config internal.Config, clientID, clientSecret string, err error) {
 	cfgBytes, err := os.ReadFile(configPath)
 	if err != nil {
-		return err
+		return internal.Config{}, "", "", err
 	}
-	clientID := os.Getenv(ENV_CPI_USER)
-	clientSecret := os.Getenv(ENV_CPI_PASSWORD)
-	config := internal.LoadConfig(cfgBytes)
+	config = internal.LoadConfig(cfgBytes)
 	if config.IntegrationSuiteTokenURL == "" {
 		config.IntegrationSuiteTokenURL = os.Getenv(ENV_CPI_TOKEN_URL)
 	}
 	if config.IntegrationSuiteAPIURL == "" {
 		config.IntegrationSuiteAPIURL = os.Getenv(ENV_CPI_API_URL)
 	}
+	return config, os.Getenv(ENV_CPI_USER), os.Getenv(ENV_CPI_PASSWORD), nil
+}
+
+func runUploads() error {
+	config, clientID, clientSecret, err := loadConfigWithEnv()
+	if err != nil {
+		return err
+	}
 	btpclient := internal.NewBTPClient(&http.Client{Timeout: timeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
 	if err := internal.UploadScripts(btpclient, os.ReadFile, config.UploadScripts); err != nil {
 		return err
 	}
 	fmt.Println("Upload completed !")
+	return nil
+}
+
+func runPull() error {
+	config, clientID, clientSecret, err := loadConfigWithEnv()
+	if err != nil {
+		return err
+	}
+	if len(config.Artifacts) == 0 {
+		fmt.Println("No artifacts declared in", configPath)
+		return nil
+	}
+	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	if err := internal.PullArtifacts(btpclient, ".", config.Artifacts); err != nil {
+		return err
+	}
+	fmt.Println("Pull completed !")
 	return nil
 }

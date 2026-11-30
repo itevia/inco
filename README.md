@@ -58,6 +58,7 @@ Create a inco.yaml file at root of your project
 | url      |string| Required
 | testPaths       |[string]| Required - list of paths to find test scripts to run
 | uploadScripts      |[Iflow]| Required - list of UploadScript
+| artifacts      |[Artifact]| Optional - list of artifacts to download with `inco pull`
 
 #### Iflow Object
 
@@ -74,6 +75,16 @@ Create a inco.yaml file at root of your project
 | id       |string| Required - 
 | type      |string| Required - `groovy`
 | path     |string| Required - path to find script to upload
+
+#### Artifact Object
+
+Only integration flows (iFlows) are supported for now.
+
+| Field Name | Type | Additional info |
+|------------|------|-----------------|
+| id       |string| Required - iFlow ID
+| package      |string| Required - folder name used to store the artifact: `packages/<package>/<id>/`
+| version     |string| Required - `active` or `x.x.x`
 
 
 
@@ -96,4 +107,26 @@ uploadScripts:
       - id: script2.groovy
         type: groovy
         path: src/script2.groovy
+artifacts:
+  - id: <IFLOW ID>
+    package: <PACKAGE NAME>
+    version: active
 ```
+
+## Pull artifacts
+
+```inco pull```
+
+For each entry of `artifacts`, **inco** downloads the iFlow at the requested version and extracts it into `<projectRoot>/packages/<package>/<id>/`:
+
+```
+packages/
+  <package>/
+    <id>/
+      META-INF/MANIFEST.MF
+      src/main/resources/...
+```
+
+> **Warning**: an existing `packages/<package>/<id>/` folder is fully replaced by the downloaded content, so local changes not pushed to the tenant are lost. Commit before pulling.
+
+If an artifact fails, the other artifacts are still pulled and the command exits with an error.
