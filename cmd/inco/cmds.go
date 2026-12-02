@@ -79,3 +79,20 @@ func runPull() error {
 	fmt.Println("Pull completed !")
 	return nil
 }
+
+func runPush() error {
+	config, clientID, clientSecret, err := loadConfigWithEnv()
+	if err != nil {
+		return err
+	}
+	if len(config.Artifacts) == 0 {
+		fmt.Println("No artifacts declared in", configPath)
+		return nil
+	}
+	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	if err := internal.PushArtifacts(btpclient, ".", config.Artifacts); err != nil {
+		return err
+	}
+	fmt.Println("Push completed !")
+	return nil
+}

@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -334,5 +335,61 @@ func TestBTPClientDownloadArtifact(t *testing.T) {
 		data, err := client.DownloadArtifact(artifact)
 		require.NoError(t, err)
 		require.Equal(t, []byte(`zipdata`), data)
+	})
+}
+
+func TestBuildUpdateArtifactRequest(t *testing.T) {
+	artifact := Artifact{ID: "x", Package: "p", Version: "1.0.3"}
+	_, err := buildUpdateArtifactRequest(tapiBadURL, artifact, "My \"X\"", []byte("zipdata"), "myaccesstoken", "mycsrftoken")
+	require.Error(t, err)
+	request, err := buildUpdateArtifactRequest(tapiURL, artifact, "My \"X\"", []byte("zipdata"), "myaccesstoken", "mycsrftoken")
+	require.NoError(t, err)
+	require.Equal(t, http.MethodPut, request.Method)
+	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='x',Version='active')", request.URL.RequestURI())
+	require.Equal(t, "Bearer myaccesstoken", request.Header.Get("Authorization"))
+	require.Equal(t, "mycsrftoken", request.Header.Get(xcsrfToken))
+	require.Equal(t, "application/json", request.Header.Get("Content-Type"))
+	body, err := io.ReadAll(request.Body)
+	require.NoError(t, err)
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(body, &payload))
+	require.Equal(t, map[string]string{"Name": "My \"X\"", "ArtifactContent": base64.StdEncoding.EncodeToString([]byte("zipdata"))}, payload)
+}
+
+func TestBTPClientUploadArtifact(t *testing.T) {
+	artifact := Artifact{ID: "iid", Package: "pkg", Version: "active"}
+	newClient := func(responses []mockedResponse) *BTPClient {
+		client := NewBTPClient(newMockedHTTPClient(responses), ttokenURL, tapiURL, tclientID, tclientSecret)
+		client.accessToken = "myaccesstoken"
+		client.csrfToken = "mycsrftoken"
+		return client
+	}
+	t.Run("NoAccessToken", func(t *testing.T) {
+		client := NewBTPClient(nil, ttokenURL, tapiURL, tclientID, tclientSecret)
+		require.ErrorIs(t, client.UploadArtifact(artifact, "name", []byte("zip")), ErrNoAccessToken)
+	})
+	t.Run("NoCSRFToken", func(t *testing.T) {
+		client := NewBTPClient(nil, ttokenURL, tapiURL, tclientID, tclientSecret)
+		client.accessToken = "myaccesstoken"
+		require.ErrorIs(t, client.UploadArtifact(artifact, "name", []byte("zip")), ErrNoCSRFToken)
+	})
+	t.Run("FailBuildRequest", func(t *testing.T) {
+		client := newClient(nil)
+		client.apiURL = tapiBadURL
+		require.Error(t, client.UploadArtifact(artifact, "name", []byte("zip")))
+	})
+	t.Run("FailHttpDo", func(t *testing.T) {
+		client := newClient([]mockedResponse{{err: fmt.Errorf("http do send")}})
+		require.ErrorContains(t, client.UploadArtifact(artifact, "name", []byte("zip")), "http do send")
+	})
+	t.Run("FailInvalidResponseStatus", func(t *testing.T) {
+		client := newClient([]mockedResponse{{res: &http.Response{StatusCode: http.StatusLocked, Body: io.NopCloser(bytes.NewReader([]byte(`locked by another user`)))}}})
+		err := client.UploadArtifact(artifact, "name", []byte("zip"))
+		require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+		require.ErrorContains(t, err, "locked by another user")
+	})
+	t.Run("Valid", func(t *testing.T) {
+		client := newClient([]mockedResponse{{res: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(nil))}}})
+		require.NoError(t, client.UploadArtifact(artifact, "name", []byte("zip")))
 	})
 }
