@@ -33,6 +33,13 @@ func main() {
 					return runPull()
 				},
 			},
+			{
+				Name:  "push",
+				Usage: "use config to send packages/<package>/<id>/ to the iflow draft (active version)",
+				Action: func(context.Context, *cli.Command) error {
+					return runPush()
+				},
+			},
 		},
 		Name:  "inco",
 		Usage: "make groovy script manipulation easy",

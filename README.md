@@ -58,7 +58,7 @@ Create a inco.yaml file at root of your project
 | url      |string| Required
 | testPaths       |[string]| Required - list of paths to find test scripts to run
 | uploadScripts      |[Iflow]| Required - list of UploadScript
-| artifacts      |[Artifact]| Optional - list of artifacts to download with `inco pull`
+| artifacts      |[Artifact]| Optional - list of artifacts to download with `inco pull` and send back with `inco push`
 
 #### Iflow Object
 
@@ -130,3 +130,19 @@ packages/
 > **Warning**: an existing `packages/<package>/<id>/` folder is fully replaced by the downloaded content, so local changes not pushed to the tenant are lost. Commit before pulling.
 
 If an artifact fails, the other artifacts are still pulled and the command exits with an error.
+
+## Push artifacts
+
+```inco push```
+
+For each entry of `artifacts`, **inco** zips the local folder `<projectRoot>/packages/<package>/<id>/` and replaces the content of the iFlow `<id>` on the tenant:
+
+- the content is always sent to the iFlow draft (`active` version); the entry's `version` is only used by `inco pull` and is ignored here,
+- the iFlow must already exist on the tenant: push only updates, it never creates an iFlow,
+- push does not deploy the iFlow to the runtime.
+
+> **Warning**: push overwrites the tenant draft. Changes made in the Web UI since your last `inco pull` are lost. Pull before editing, and push from a committed state.
+
+The update fails if the iFlow is locked, for example when someone has it open in edit mode in the Web UI. The tenant's error message is printed.
+
+If an artifact fails (invalid entry, missing local folder, rejected update), the other artifacts are still pushed and the command exits with an error.

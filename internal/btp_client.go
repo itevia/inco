@@ -15,6 +15,7 @@ const (
 	updateScriptURL     = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$links/Resources(Name='%s',ResourceType='%s')"
 	fetchCSRFTokenURL   = "%s/api/v1/"
 	downloadArtifactURL = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$value"
+	updateArtifactURL   = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')"
 	contentType         = "Content-Type"
 	applicationJSON     = "application/json"
 	xcsrfToken          = "x-csrf-token"
@@ -48,6 +49,13 @@ type IBTPClient interface {
 type IArtifactDownloader interface {
 	RequestToken() error
 	DownloadArtifact(artifact Artifact) ([]byte, error)
+}
+
+// IArtifactUploader updates the draft of existing Integration Suite designtime artifacts.
+type IArtifactUploader interface {
+	RequestToken() error
+	FetchCSRFToken() error
+	UploadArtifact(artifact Artifact, name string, content []byte) error
 }
 
 type httpClient interface {
@@ -156,6 +164,32 @@ func (c *BTPClient) DownloadArtifact(artifact Artifact) ([]byte, error) {
 	return body, nil
 }
 
+// UploadArtifact replaces the content of the iFlow draft (active version) with
+// the zip content. The artifact version is ignored: only the draft can be updated.
+func (c *BTPClient) UploadArtifact(artifact Artifact, name string, content []byte) error {
+	if c.accessToken == "" {
+		return fmt.Errorf("%w: request access token first", ErrNoAccessToken)
+	}
+	if c.csrfToken == "" {
+		return fmt.Errorf("%w: request csrf token first", ErrNoCSRFToken)
+	}
+	request, err := buildUpdateArtifactRequest(c.apiURL, artifact, name, content, c.accessToken, c.csrfToken)
+	if err != nil {
+		return err
+	}
+	res, err := c.hc.Do(request)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+		return nil
+	}
+	body, _ := io.ReadAll(res.Body)
+	return fmt.Errorf("%w: %d - %s", ErrUnexpectedStatusCode, res.StatusCode, body)
+}
+
 // buildOauth2AuthRequest creates http request with BasicAuth authentication.
 func buildOauth2AuthRequest(tokenURL, clientID, clientSecret string) (*http.Request, error) {
 	url := fmt.Sprintf(tokenURLGrantType, tokenURL)
@@ -214,6 +248,25 @@ func buildDownloadArtifactRequest(apiURL string, artifact Artifact, accessToken 
 	if err != nil {
 		return nil, err
 	}
+	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
+	return request, nil
+}
+
+func buildUpdateArtifactRequest(apiURL string, artifact Artifact, name string, content []byte, accessToken, csrfToken string) (*http.Request, error) {
+	payload, err := json.Marshal(struct {
+		Name            string `json:"Name"`
+		ArtifactContent string `json:"ArtifactContent"`
+	}{Name: name, ArtifactContent: base64.StdEncoding.EncodeToString(content)})
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf(updateArtifactURL, apiURL, artifact.ID)
+	request, err := http.NewRequest(http.MethodPut, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Add(contentType, applicationJSON)
+	request.Header.Add(xcsrfToken, csrfToken)
 	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 	return request, nil
 }
