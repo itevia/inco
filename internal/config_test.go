@@ -71,3 +71,65 @@ func TestArtifactValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigWithE2E(t *testing.T) {
+	cfg := LoadConfig([]byte(`
+artifacts:
+  - id: MyIflow
+    package: MyPackage
+    version: active
+    e2e:
+      id: MyIflow_E2E
+      package: MyPackageE2E
+      parameters:
+        receiver_address: "https://mock.example/flows"
+  - id: MyMock
+    package: MyPackageE2E
+    version: active
+    purpose: e2e
+`))
+	require.Equal(t, []Artifact{
+		{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{
+			ID: "MyIflow_E2E", Package: "MyPackageE2E",
+			Parameters: map[string]string{"receiver_address": "https://mock.example/flows"},
+		}},
+		{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: PurposeE2E},
+	}, cfg.Artifacts)
+}
+
+func TestArtifactValidateE2E(t *testing.T) {
+	copyOf := func(id, pkg string) Artifact {
+		return Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{ID: id, Package: pkg}}
+	}
+	tests := []struct {
+		name     string
+		artifact Artifact
+		valid    bool
+	}{
+		{"ValidCopy", copyOf("MyIflow_E2E", "MyPackageE2E"), true},
+		{"ValidMock", Artifact{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: "e2e"}, true},
+		{"ValidPlain", Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active"}, true},
+		{"MissingE2EID", copyOf("", "MyPackageE2E"), false},
+		{"MissingE2EPackage", copyOf("MyIflow_E2E", ""), false},
+		{"E2EIDSlash", copyOf("a/b", "MyPackageE2E"), false},
+		{"E2EIDBackslash", copyOf(`a\b`, "MyPackageE2E"), false},
+		{"E2EIDDotDot", copyOf("..", "MyPackageE2E"), false},
+		{"E2EPackageSlash", copyOf("MyIflow_E2E", "a/b"), false},
+		{"E2EPackageDotDot", copyOf("MyIflow_E2E", "../x"), false},
+		{"SameID", copyOf("MyIflow", "MyPackageE2E"), false},
+		{"SamePackage", copyOf("MyIflow_E2E", "MyPackage"), false},
+		{"UnknownPurpose", Artifact{ID: "MyMock", Package: "p", Version: "active", Purpose: "mock"}, false},
+		{"PurposeAndE2E", func() Artifact { a := copyOf("MyIflow_E2E", "MyPackageE2E"); a.Purpose = "e2e"; return a }(), false},
+		{"BaseValidation", Artifact{ID: "MyIflow", Package: "MyPackage", E2E: &E2EDeployment{ID: "x", Package: "y"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.artifact.ValidateE2E()
+			if tt.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrInvalidArtifact)
+			}
+		})
+	}
+}

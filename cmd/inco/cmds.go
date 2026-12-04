@@ -96,3 +96,20 @@ func runPush() error {
 	fmt.Println("Push completed !")
 	return nil
 }
+
+func runE2EDeploy(deployTimeout time.Duration) error {
+	config, clientID, clientSecret, err := loadConfigWithEnv()
+	if err != nil {
+		return err
+	}
+	if len(internal.SelectE2E(config.Artifacts)) == 0 {
+		fmt.Println("No end-to-end deployment declared in", configPath)
+		return nil
+	}
+	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	if err := internal.DeployE2E(btpclient, ".", config.Artifacts, deployTimeout); err != nil {
+		return err
+	}
+	fmt.Println("End-to-end deployment completed !")
+	return nil
+}

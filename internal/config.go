@@ -30,11 +30,57 @@ type Script struct {
 	Path string `yaml:"path"`
 }
 
-// Artifact is an Integration Suite iFlow to pull into packages/<Package>/<ID>/.
+// PurposeE2E marks an artifact that exists only for end-to-end tests, such as a mock.
+const PurposeE2E = "e2e"
+
+// Artifact is an Integration Suite iFlow stored in packages/<Package>/<ID>/.
+// Package is the Integration Suite package ID. E2E and Purpose are only used
+// by `inco e2e deploy`.
 type Artifact struct {
-	ID      string `yaml:"id"`
-	Package string `yaml:"package"`
-	Version string `yaml:"version"`
+	ID      string         `yaml:"id"`
+	Package string         `yaml:"package"`
+	Version string         `yaml:"version"`
+	E2E     *E2EDeployment `yaml:"e2e"`
+	Purpose string         `yaml:"purpose"`
+}
+
+// E2EDeployment is the test copy of an artifact: deployed as ID in Package,
+// with the externalized Parameters set on it.
+type E2EDeployment struct {
+	ID         string            `yaml:"id"`
+	Package    string            `yaml:"package"`
+	Parameters map[string]string `yaml:"parameters"`
+}
+
+// ValidateE2E applies Validate, then the end-to-end rules on E2E and Purpose.
+func (a Artifact) ValidateE2E() error {
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	if a.Purpose != "" && a.Purpose != PurposeE2E {
+		return fmt.Errorf("%w: purpose %q is not supported, only %q", ErrInvalidArtifact, a.Purpose, PurposeE2E)
+	}
+	if a.E2E == nil {
+		return nil
+	}
+	if a.Purpose == PurposeE2E {
+		return fmt.Errorf("%w: %s has both purpose %q and an e2e block", ErrInvalidArtifact, a.ID, PurposeE2E)
+	}
+	if a.E2E.ID == "" || a.E2E.Package == "" {
+		return fmt.Errorf("%w: e2e.id and e2e.package are required (e2e.id=%q, e2e.package=%q)", ErrInvalidArtifact, a.E2E.ID, a.E2E.Package)
+	}
+	for _, field := range []struct{ name, value string }{{"e2e.id", a.E2E.ID}, {"e2e.package", a.E2E.Package}} {
+		if strings.ContainsAny(field.value, `/\`) || strings.Contains(field.value, "..") {
+			return fmt.Errorf("%w: %s %q must not contain '/', '\\' or '..'", ErrInvalidArtifact, field.name, field.value)
+		}
+	}
+	if a.E2E.ID == a.ID {
+		return fmt.Errorf("%w: e2e.id %q is the original's id, the copy would overwrite it", ErrInvalidArtifact, a.E2E.ID)
+	}
+	if a.E2E.Package == a.Package {
+		return fmt.Errorf("%w: e2e.package %q is the original's package", ErrInvalidArtifact, a.E2E.Package)
+	}
+	return nil
 }
 
 // Validate checks required fields and that ID and Package are safe folder names.
