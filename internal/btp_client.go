@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 )
 
 const (
@@ -269,4 +271,318 @@ func buildUpdateArtifactRequest(apiURL string, artifact Artifact, name string, c
 	request.Header.Add(xcsrfToken, csrfToken)
 	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 	return request, nil
+}
+
+const (
+	designtimeArtifactURL   = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')"
+	createArtifactURL       = "%s/api/v1/IntegrationDesigntimeArtifacts"
+	configurationsURL       = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')/Configurations"
+	setConfigurationURL     = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')/$links/Configurations('%s')"
+	deployArtifactURL       = "%s/api/v1/DeployIntegrationDesigntimeArtifact?Id='%s'&Version='active'"
+	runtimeArtifactURL      = "%s/api/v1/IntegrationRuntimeArtifacts('%s')"
+	runtimeErrorInfoURL     = "%s/api/v1/IntegrationRuntimeArtifacts('%s')/ErrorInformation/$value"
+	serviceEndpointsURL     = "%s/api/v1/ServiceEndpoints?$filter=Name%%20eq%%20'%s'&$expand=EntryPoints"
+	acceptHeader            = "Accept"
+	authorizationHeader     = "Authorization"
+	RuntimeStatusStarted    = "STARTED"
+	RuntimeStatusStarting   = "STARTING"
+	RuntimeStatusError      = "ERROR"
+	runtimeErrorMaxMessages = 5
+)
+
+// IE2EDeployer is what `inco e2e deploy` needs from the tenant.
+type IE2EDeployer interface {
+	RequestToken() error
+	FetchCSRFToken() error
+	ArtifactExists(id string) (bool, error)
+	CreateArtifact(id, name, packageID string, content []byte) error
+	UploadArtifact(artifact Artifact, name string, content []byte) error
+	ListConfigurations(id string) ([]Configuration, error)
+	SetConfiguration(id string, configuration Configuration) error
+	DeployArtifact(id string) error
+	RuntimeArtifact(id string) (RuntimeArtifact, bool, error)
+	RuntimeErrorInformation(id string) (string, error)
+	ServiceEndpoints(id string) ([]string, error)
+}
+
+var _ IE2EDeployer = (*BTPClient)(nil)
+
+// Configuration is an externalized parameter of a designtime artifact.
+type Configuration struct {
+	Key      string `json:"ParameterKey"`
+	Value    string `json:"ParameterValue"`
+	DataType string `json:"DataType"`
+}
+
+// RuntimeArtifact is the deployment state of an iFlow. DeployedOn changes on
+// every deployment and is compared as is, never parsed.
+type RuntimeArtifact struct {
+	Status     string `json:"Status"`
+	DeployedOn string `json:"DeployedOn"`
+}
+
+// ArtifactExists reports whether the designtime artifact id exists (404 means it does not).
+func (c *BTPClient) ArtifactExists(id string) (bool, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(designtimeArtifactURL, c.apiURL, id), nil)
+	if err != nil {
+		return false, err
+	}
+	switch status {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, unexpectedStatus(status, body)
+}
+
+// CreateArtifact creates the designtime artifact id in package packageID.
+func (c *BTPClient) CreateArtifact(id, name, packageID string, content []byte) error {
+	payload, err := json.Marshal(struct {
+		Name            string `json:"Name"`
+		ID              string `json:"Id"`
+		PackageID       string `json:"PackageId"`
+		ArtifactContent string `json:"ArtifactContent"`
+	}{Name: name, ID: id, PackageID: packageID, ArtifactContent: base64.StdEncoding.EncodeToString(content)})
+	if err != nil {
+		return err
+	}
+	return c.expect(true, http.MethodPost, fmt.Sprintf(createArtifactURL, c.apiURL), payload, http.StatusCreated, http.StatusOK)
+}
+
+// ListConfigurations returns the externalized parameters of the draft of id.
+func (c *BTPClient) ListConfigurations(id string) ([]Configuration, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(configurationsURL, c.apiURL, id), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, unexpectedStatus(status, body)
+	}
+	var response struct {
+		D struct {
+			Results []Configuration `json:"results"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("reading configurations of %s: %w", id, err)
+	}
+	return response.D.Results, nil
+}
+
+// SetConfiguration sets the value of an externalized parameter of the draft of id.
+func (c *BTPClient) SetConfiguration(id string, configuration Configuration) error {
+	payload, err := json.Marshal(struct {
+		ParameterValue string `json:"ParameterValue"`
+		DataType       string `json:"DataType"`
+	}{ParameterValue: configuration.Value, DataType: configuration.DataType})
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf(setConfigurationURL, c.apiURL, id, configuration.Key)
+	return c.expect(true, http.MethodPut, url, payload, http.StatusAccepted, http.StatusOK, http.StatusNoContent)
+}
+
+// DeployArtifact requests the deployment of the draft of id. The tenant
+// answers before the deployment is done: see RuntimeArtifact.
+func (c *BTPClient) DeployArtifact(id string) error {
+	return c.expect(true, http.MethodPost, fmt.Sprintf(deployArtifactURL, c.apiURL, id), nil, http.StatusAccepted, http.StatusOK)
+}
+
+// RuntimeArtifact returns the deployment state of id, and false if it is not deployed (404).
+func (c *BTPClient) RuntimeArtifact(id string) (RuntimeArtifact, bool, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(runtimeArtifactURL, c.apiURL, id), nil)
+	if err != nil {
+		return RuntimeArtifact{}, false, err
+	}
+	if status == http.StatusNotFound {
+		return RuntimeArtifact{}, false, nil
+	}
+	if status != http.StatusOK {
+		return RuntimeArtifact{}, false, unexpectedStatus(status, body)
+	}
+	var response struct {
+		D RuntimeArtifact `json:"d"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return RuntimeArtifact{}, false, fmt.Errorf("reading runtime state of %s: %w", id, err)
+	}
+	return response.D, true, nil
+}
+
+// RuntimeErrorInformation returns the deployment error of id as text, or "" if there is none.
+func (c *BTPClient) RuntimeErrorInformation(id string) (string, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(runtimeErrorInfoURL, c.apiURL, id), nil)
+	if err != nil {
+		return "", err
+	}
+	switch status {
+	case http.StatusNoContent:
+		return "", nil
+	case http.StatusOK:
+		return parseRuntimeError(body), nil
+	}
+	return "", unexpectedStatus(status, body)
+}
+
+// ServiceEndpoints returns the URLs of every entry point of the deployed iFlow id.
+func (c *BTPClient) ServiceEndpoints(id string) ([]string, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(serviceEndpointsURL, c.apiURL, url.PathEscape(id)), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, unexpectedStatus(status, body)
+	}
+	var response struct {
+		D struct {
+			Results []struct {
+				EntryPoints struct {
+					Results []struct {
+						URL string `json:"Url"`
+					} `json:"results"`
+				} `json:"EntryPoints"`
+			} `json:"results"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("reading service endpoints of %s: %w", id, err)
+	}
+	urls := []string{}
+	for _, endpoint := range response.D.Results {
+		for _, entryPoint := range endpoint.EntryPoints.Results {
+			urls = append(urls, entryPoint.URL)
+		}
+	}
+	return urls, nil
+}
+
+// expect sends the request and fails unless the status is one of ok.
+func (c *BTPClient) expect(write bool, method, url string, payload []byte, ok ...int) error {
+	status, body, err := c.send(write, method, url, payload)
+	if err != nil {
+		return err
+	}
+	for _, s := range ok {
+		if status == s {
+			return nil
+		}
+	}
+	return unexpectedStatus(status, body)
+}
+
+// send checks the tokens (the CSRF token only for a write), sends the request
+// and returns the status code and the body.
+func (c *BTPClient) send(write bool, method, url string, payload []byte) (int, []byte, error) {
+	if c.accessToken == "" {
+		return 0, nil, fmt.Errorf("%w: request access token first", ErrNoAccessToken)
+	}
+	csrf := ""
+	if write {
+		if c.csrfToken == "" {
+			return 0, nil, fmt.Errorf("%w: request csrf token first", ErrNoCSRFToken)
+		}
+		csrf = c.csrfToken
+	}
+	request, err := buildAPIRequest(method, url, payload, c.accessToken, csrf)
+	if err != nil {
+		return 0, nil, err
+	}
+	res, err := c.hc.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading response of %s %s: %w", method, url, err)
+	}
+	return res.StatusCode, body, nil
+}
+
+func unexpectedStatus(status int, body []byte) error {
+	return fmt.Errorf("%w: %d - %s", ErrUnexpectedStatusCode, status, bytes.TrimSpace(body))
+}
+
+// buildAPIRequest builds a JSON API request. An empty csrfToken means a read:
+// no x-csrf-token header. A nil payload means no body.
+func buildAPIRequest(method, url string, payload []byte, accessToken, csrfToken string) (*http.Request, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
+	}
+	request, err := http.NewRequest(method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Add(authorizationHeader, fmt.Sprintf("Bearer %s", accessToken))
+	request.Header.Add(acceptHeader, applicationJSON)
+	if payload != nil {
+		request.Header.Add(contentType, applicationJSON)
+	}
+	if csrfToken != "" {
+		request.Header.Add(xcsrfToken, csrfToken)
+	}
+	return request, nil
+}
+
+// runtimeMessage is a node of the message tree in ErrorInformation.
+type runtimeMessage struct {
+	Message    string           `json:"message"`
+	Parameters []string         `json:"parameters"`
+	Children   []runtimeMessage `json:"childMessageInstances"`
+}
+
+// parseRuntimeError extracts the cause from an ErrorInformation body: each
+// entry of "parameter" is a JSON message tree, whose deepest "parameters"
+// carry the cause. An entry that is not a valid tree is used as is, and a body
+// that cannot be read at all is returned as is.
+func parseRuntimeError(body []byte) string {
+	var info struct {
+		Message struct {
+			MessageText string `json:"messageText"`
+		} `json:"message"`
+		Parameter []string `json:"parameter"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return string(bytes.TrimSpace(body))
+	}
+	var causes []string
+	for _, parameter := range info.Parameter {
+		var tree runtimeMessage
+		if err := json.Unmarshal([]byte(parameter), &tree); err != nil {
+			causes = append(causes, parameter)
+			continue
+		}
+		_, deepest := deepestParameters(tree, 0)
+		causes = append(causes, deepest...)
+	}
+	if info.Message.MessageText != "" {
+		causes = append([]string{info.Message.MessageText}, causes...)
+	}
+	if len(causes) == 0 {
+		return string(bytes.TrimSpace(body))
+	}
+	if len(causes) > runtimeErrorMaxMessages {
+		causes = causes[:runtimeErrorMaxMessages]
+	}
+	return strings.Join(causes, "; ")
+}
+
+// deepestParameters returns the parameters of the deepest nodes that have some, and their depth.
+func deepestParameters(node runtimeMessage, depth int) (int, []string) {
+	bestDepth, best := -1, []string(nil)
+	if len(node.Parameters) > 0 {
+		bestDepth, best = depth, node.Parameters
+	}
+	for _, child := range node.Children {
+		d, params := deepestParameters(child, depth+1)
+		switch {
+		case d > bestDepth:
+			bestDepth, best = d, params
+		case d == bestDepth && d >= 0:
+			best = append(append([]string{}, best...), params...)
+		}
+	}
+	return bestDepth, best
 }

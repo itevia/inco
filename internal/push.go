@@ -58,6 +58,12 @@ func pushArtifact(client IArtifactUploader, rootDir string, artifact Artifact) e
 // zipDir builds an in-memory zip archive of the regular files under dir.
 // Entries are relative to dir, use '/' separators and are in lexical order.
 func zipDir(dir string) ([]byte, error) {
+	return zipDirWithOverrides(dir, nil)
+}
+
+// zipDirWithOverrides is zipDir, except that the files whose relative path is
+// a key of overrides get the mapped content instead of their own.
+func zipDirWithOverrides(dir string, overrides map[string][]byte) ([]byte, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, fmt.Errorf("artifact folder %s: %w", dir, err)
@@ -79,7 +85,11 @@ func zipDir(dir string) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		return addZipFile(writer, path, filepath.ToSlash(rel))
+		name := filepath.ToSlash(rel)
+		if content, ok := overrides[name]; ok {
+			return addZipContent(writer, name, content)
+		}
+		return addZipFile(writer, path, name)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("zipping %s: %w", dir, err)
@@ -101,6 +111,15 @@ func addZipFile(writer *zip.Writer, path, name string) error {
 		return err
 	}
 	_, err = io.Copy(dst, src)
+	return err
+}
+
+func addZipContent(writer *zip.Writer, name string, content []byte) error {
+	dst, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+	if err != nil {
+		return err
+	}
+	_, err = dst.Write(content)
 	return err
 }
 

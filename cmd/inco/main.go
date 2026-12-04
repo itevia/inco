@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
+	"github.com/najeal/gvy/internal"
 	"github.com/urfave/cli/v3"
 )
 
@@ -38,6 +40,26 @@ func main() {
 				Usage: "use config to send packages/<package>/<id>/ to the iflow draft (active version)",
 				Action: func(context.Context, *cli.Command) error {
 					return runPush()
+				},
+			},
+			{
+				Name:  "e2e",
+				Usage: "end-to-end test commands",
+				Commands: []*cli.Command{
+					{
+						Name:  "deploy",
+						Usage: "deploy the purpose: e2e iFlows, then the e2e copies, and write " + internal.E2EContractPath,
+						Flags: []cli.Flag{
+							&cli.DurationFlag{
+								Name:  "timeout",
+								Value: 5 * time.Minute,
+								Usage: "maximum wait for each deployment to start",
+							},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							return runE2EDeploy(cmd.Duration("timeout"))
+						},
+					},
 				},
 			},
 		},

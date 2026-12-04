@@ -58,7 +58,7 @@ Create a inco.yaml file at root of your project
 | url      |string| Required
 | testPaths       |[string]| Required - list of paths to find test scripts to run
 | uploadScripts      |[Iflow]| Required - list of UploadScript
-| artifacts      |[Artifact]| Optional - list of artifacts to download with `inco pull` and send back with `inco push`
+| artifacts      |[Artifact]| Optional - list of artifacts to download with `inco pull`, send back with `inco push` and deploy for end-to-end tests with `inco e2e deploy`
 
 #### Iflow Object
 
@@ -83,8 +83,18 @@ Only integration flows (iFlows) are supported for now.
 | Field Name | Type | Additional info |
 |------------|------|-----------------|
 | id       |string| Required - iFlow ID
-| package      |string| Required - folder name used to store the artifact: `packages/<package>/<id>/`
+| package      |string| Required - Integration Suite package ID (its technical name, not its display name), also the folder name used to store the artifact: `packages/<package>/<id>/`
 | version     |string| Required - `active` or `x.x.x`
+| e2e         |[E2E]| Optional - test copy of this iFlow deployed by `inco e2e deploy`. Ignored by `pull` and `push`
+| purpose     |string| Optional - only `e2e`: the iFlow exists only for end-to-end tests (for example a mock) and is deployed as is by `inco e2e deploy`. Pulled and pushed like any other artifact
+
+#### E2E Object
+
+| Field Name | Type | Additional info |
+|------------|------|-----------------|
+| id         |string| Required - full ID of the test copy, written in full. Must differ from the artifact `id`
+| package    |string| Required - Integration Suite package ID holding the copy. Must differ from the artifact `package`
+| parameters |map[string]string| Optional - externalized parameter values set on the copy, such as sender paths or receiver addresses. Used as written, no variable substitution
 
 
 
@@ -109,8 +119,18 @@ uploadScripts:
         path: src/script2.groovy
 artifacts:
   - id: <IFLOW ID>
-    package: <PACKAGE NAME>
+    package: <PACKAGE ID>
     version: active
+    e2e:
+      id: <IFLOW ID>_E2E
+      package: <E2E PACKAGE ID>
+      parameters:
+        entrypoint_address: /e2e/<path>
+        receiver_address: https://<tenant runtime>/http/<mock path>
+  - id: <MOCK IFLOW ID>
+    package: <E2E PACKAGE ID>
+    version: active
+    purpose: e2e
 ```
 
 ## Pull artifacts
@@ -146,3 +166,59 @@ For each entry of `artifacts`, **inco** zips the local folder `<projectRoot>/pac
 The update fails if the iFlow is locked, for example when someone has it open in edit mode in the Web UI. The tenant's error message is printed.
 
 If an artifact fails (invalid entry, missing local folder, rejected update), the other artifacts are still pushed and the command exits with an error.
+
+## Deploy end-to-end test iFlows
+
+```inco e2e deploy [--timeout 5m]```
+
+This command deploys the iFlows that end-to-end tests run against. They are deployed on the tenant of the manifest, which should be a test tenant. It only processes the entries of `artifacts` that have `purpose: e2e` or an `e2e` block, in this order:
+
+1. **Mocks first**: each `purpose: e2e` entry, in declaration order. The content of `packages/<package>/<id>/` is sent to the draft of the iFlow `<id>`, like `inco push`, then the iFlow is deployed. The mock must already exist on the tenant: it is never created.
+2. **Copies next**: each entry with an `e2e` block, in declaration order. A copy of `packages/<package>/<id>/` is created as `e2e.id` in `e2e.package`, or replaces the draft of `e2e.id` if it already exists. In the copy, `Bundle-SymbolicName` is set to `e2e.id`; every other file is the same. The values of `e2e.parameters` are then set on the copy, and the copy is deployed. The original iFlow on the tenant is never read or changed.
+
+Rules to know:
+
+- **Parameters**: each key of `e2e.parameters` must be an externalized parameter of the iFlow, otherwise the entry fails before anything is deployed and the message names the key. Parameters not listed keep the values from the iFlow content. A copy usually needs its own sender path: two deployed iFlows cannot share an HTTP address.
+- **No secrets in parameters**: `inco.yaml` is committed. Put addresses, paths and credential **names** there, never passwords or keys.
+- **Wait and timeout**: after each deployment, inco waits until the tenant reports the iFlow as started for this deployment. If the tenant reports an error, its message is printed. `--timeout` is the maximum wait for each deployment (default 5 minutes). A start can take a few minutes; raise it on slow tenants.
+- **Every run redeploys**: the content is sent and deployed even if nothing changed.
+- **One run at a time per tenant**: copies have fixed IDs, so two runs on the same tenant overwrite each other. Serialize CI jobs that use the same tenant.
+- **The end-to-end package is created by hand** in the Web UI, once: inco never creates packages.
+- **Deployment rights**: the service key must allow creating, configuring and deploying iFlows, and reading their runtime state and endpoints.
+- **Mock drafts are overwritten**, as with `inco push`: pull before editing a mock in the Web UI.
+
+### Contract file
+
+When every entry succeeds, inco writes `<projectRoot>/build/e2e/deployment.json` for the test runner:
+
+```json
+{
+  "deployments": [
+    {
+      "id": "<MOCK IFLOW ID>",
+      "package": "<E2E PACKAGE ID>",
+      "source": { "id": "<MOCK IFLOW ID>", "package": "<E2E PACKAGE ID>" },
+      "fingerprint": "<sha256>",
+      "endpoints": ["https://<tenant runtime>/http/<mock path>"]
+    },
+    {
+      "id": "<IFLOW ID>_E2E",
+      "package": "<E2E PACKAGE ID>",
+      "source": { "id": "<IFLOW ID>", "package": "<PACKAGE ID>" },
+      "fingerprint": "<sha256>",
+      "endpoints": ["https://<tenant runtime>/http/e2e/<path>"]
+    }
+  ]
+}
+```
+
+- `deployments` follows the deployment order. `endpoints` lists the URLs of the iFlow's entry points, or `[]` if it has none.
+- `fingerprint` identifies the content of the source folder `packages/<source.package>/<source.id>/`. A test runner can recompute it to detect a folder changed since the last deployment. It is the SHA-256 of the `sha256sum` listing of the folder's files, sorted by path:
+
+  ```
+  cd packages/<package>/<id> && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum
+  ```
+
+- The file is deleted at the start of every run. If any entry fails, or if authentication fails, it is not written, so tests never run against a partial or outdated deployment.
+
+If an entry fails, the other entries are still processed, a `FAILURE` line names the iFlow, and the command exits with an error. Without any `purpose: e2e` or `e2e` entry, the command prints a message, contacts no tenant and exits successfully.
