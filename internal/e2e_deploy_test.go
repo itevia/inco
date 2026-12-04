@@ -35,6 +35,7 @@ type fakeTenant struct {
 	runtime           map[string][]runtimeStep // popped one per call, the last one repeats
 	errorInfo         map[string]string
 	endpoints         map[string][]string
+	endpointsDelay    map[string]int // number of empty answers before endpoints are listed
 
 	calls    []string
 	contents map[string][]byte
@@ -46,7 +47,7 @@ func newFakeTenant() *fakeTenant {
 	return &fakeTenant{
 		existing: map[string]bool{}, uploadErr: map[string]error{}, createErr: map[string]error{}, deployErr: map[string]error{},
 		configurations: map[string][]Configuration{}, runtime: map[string][]runtimeStep{}, errorInfo: map[string]string{},
-		endpoints: map[string][]string{}, contents: map[string][]byte{}, names: map[string]string{}, set: map[string][]Configuration{},
+		endpoints: map[string][]string{}, endpointsDelay: map[string]int{}, contents: map[string][]byte{}, names: map[string]string{}, set: map[string][]Configuration{},
 	}
 }
 
@@ -118,6 +119,10 @@ func (f *fakeTenant) RuntimeErrorInformation(id string) (string, error) {
 
 func (f *fakeTenant) ServiceEndpoints(id string) ([]string, error) {
 	f.calls = append(f.calls, "endpoints "+id)
+	if f.endpointsDelay[id] > 0 {
+		f.endpointsDelay[id]--
+		return []string{}, nil
+	}
 	if urls, ok := f.endpoints[id]; ok {
 		return urls, nil
 	}
@@ -137,9 +142,10 @@ func (f *fakeTenant) callsMatching(prefix string) []string {
 
 func fastPolling(t *testing.T) {
 	t.Helper()
-	previous := pollInterval
+	previousPoll, previousEndpoints := pollInterval, endpointsWait
 	pollInterval = time.Millisecond
-	t.Cleanup(func() { pollInterval = previous })
+	endpointsWait = 20 * time.Millisecond
+	t.Cleanup(func() { pollInterval, endpointsWait = previousPoll, previousEndpoints })
 }
 
 // writeIflow creates packages/<pkg>/<id>/ with a manifest naming id.
@@ -235,6 +241,30 @@ func TestDeployE2EMock(t *testing.T) {
 		require.Equal(t, []string{"upload MyMock", "runtime MyMock", "deploy MyMock", "runtime MyMock", "runtime MyMock", "endpoints MyMock"}, tenant.calls)
 		require.Equal(t, "MyMock", tenant.names["MyMock"])
 		require.Equal(t, "Bundle-SymbolicName: MyMock; singleton:=true", strings.Split(zipContents(t, tenant.contents["MyMock"])["META-INF/MANIFEST.MF"], "\n")[2])
+	})
+	t.Run("EndpointsListedAfterTheStart", func(t *testing.T) {
+		root := t.TempDir()
+		writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyMock")
+		tenant.endpoints["MyMock"] = []string{"https://rt/http/mock"}
+		tenant.endpointsDelay["MyMock"] = 2
+
+		deployed, err := deployE2EMock(tenant, root, mockEntry, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, []string{"https://rt/http/mock"}, deployed.Endpoints)
+		require.Len(t, tenant.callsMatching("endpoints MyMock"), 3)
+	})
+	t.Run("NoEndpointAcceptedAfterTheWait", func(t *testing.T) {
+		root := t.TempDir()
+		writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyMock")
+
+		deployed, err := deployE2EMock(tenant, root, mockEntry, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, []string{}, deployed.Endpoints)
+		require.Greater(t, len(tenant.callsMatching("endpoints MyMock")), 1)
 	})
 	t.Run("AbsentFromTenantFailsWithoutCreation", func(t *testing.T) {
 		root := t.TempDir()

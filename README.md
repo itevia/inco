@@ -212,7 +212,7 @@ When every entry succeeds, inco writes `<projectRoot>/build/e2e/deployment.json`
 }
 ```
 
-- `deployments` follows the deployment order. `endpoints` lists the URLs of the iFlow's entry points, or `[]` if it has none.
+- `deployments` follows the deployment order. `endpoints` lists the URLs of the iFlow's entry points, or `[]` if it has none. The tenant lists them a few seconds after the start, so inco waits up to 60 seconds for at least one to appear before writing `[]`: an iFlow without an HTTP sender adds about a minute to the run.
 - `fingerprint` identifies the content of the source folder `packages/<source.package>/<source.id>/`. A test runner can recompute it to detect a folder changed since the last deployment. It is the SHA-256 of the `sha256sum` listing of the folder's files, sorted by path:
 
   ```

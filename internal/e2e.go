@@ -31,8 +31,13 @@ var (
 	ErrUnknownParameter  = errors.New("parameter not externalized in the iFlow")
 )
 
-// pollInterval is the wait between two reads of the runtime state.
+// pollInterval is the wait between two reads of the runtime state or of the endpoints.
 var pollInterval = 5 * time.Second
+
+// endpointsWait is how long to wait, after STARTED, for the tenant to list the
+// iFlow's endpoints. They appear a few seconds after the start; an iFlow
+// without HTTP sender never gets any, so an empty list is accepted after it.
+var endpointsWait = 60 * time.Second
 
 // E2EContract is the content of the contract file.
 type E2EContract struct {
@@ -248,11 +253,23 @@ func deployAndWait(client IE2EDeployer, id string, timeout time.Duration) ([]str
 	if err := waitForRuntime(client, id, previous.DeployedOn, deployed, timeout); err != nil {
 		return nil, err
 	}
-	endpoints, err := client.ServiceEndpoints(id)
-	if err != nil {
-		return nil, fmt.Errorf("reading endpoints of %s: %w", id, err)
+	return waitForEndpoints(client, id)
+}
+
+// waitForEndpoints reads the endpoints of id until the tenant lists at least
+// one, or until endpointsWait has elapsed (then the list is empty).
+func waitForEndpoints(client IE2EDeployer, id string) ([]string, error) {
+	deadline := time.Now().Add(endpointsWait)
+	for {
+		endpoints, err := client.ServiceEndpoints(id)
+		if err != nil {
+			return nil, fmt.Errorf("reading endpoints of %s: %w", id, err)
+		}
+		if len(endpoints) > 0 || !time.Now().Before(deadline) {
+			return endpoints, nil
+		}
+		time.Sleep(pollInterval)
 	}
-	return endpoints, nil
 }
 
 // waitForRuntime polls the runtime state of id until the deployment just
