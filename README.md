@@ -87,6 +87,7 @@ Only integration flows (iFlows) are supported for now.
 | version     |string| Required - `active` or `x.x.x`
 | e2e         |[E2E]| Optional - test copy of this iFlow deployed by `inco e2e deploy`. Ignored by `pull` and `push`
 | purpose     |string| Optional - only `e2e`: the iFlow exists only for end-to-end tests (for example a mock) and is deployed as is by `inco e2e deploy`. Pulled and pushed like any other artifact
+| e2e_live    |bool| Optional, default `false` - the iFlow itself is deployed by `inco e2e deploy` for the live end-to-end suite, against the real test environments of its partners. Can be combined with `e2e`, not with `purpose: e2e`. Ignored by `pull` and `push`
 
 #### E2E Object
 
@@ -169,12 +170,18 @@ If an artifact fails (invalid entry, missing local folder, rejected update), the
 
 ## Deploy end-to-end test iFlows
 
-```inco e2e deploy [--timeout 5m]```
+```inco e2e deploy [--suite mock|live] [--timeout 5m]```
 
-This command deploys the iFlows that end-to-end tests run against. They are deployed on the tenant of the manifest, which should be a test tenant. It only processes the entries of `artifacts` that have `purpose: e2e` or an `e2e` block, in this order:
+This command deploys the iFlows that end-to-end tests run against. They are deployed on the tenant of the manifest, which should be a test tenant. Every deployment belongs to a suite:
+
+- `mock`: the mocks (`purpose: e2e`) and the copies (`e2e` block). Tests of this suite run against copies that call mocks;
+- `live`: the originals of the entries with `e2e_live: true`. Tests of this suite run against the real iFlow, which calls the real test environments of its partners.
+
+Without `--suite`, both suites are deployed. With `--suite mock` or `--suite live`, only that suite is deployed; any other value fails before contacting the tenant. The command only processes the entries of `artifacts` that have `purpose: e2e`, an `e2e` block or `e2e_live: true`, in this order:
 
 1. **Mocks first**: each `purpose: e2e` entry, in declaration order. The content of `packages/<package>/<id>/` is sent to the draft of the iFlow `<id>`, like `inco push`, then the iFlow is deployed. The mock must already exist on the tenant: it is never created.
-2. **Copies next**: each entry with an `e2e` block, in declaration order. A copy of `packages/<package>/<id>/` is created as `e2e.id` in `e2e.package`, or replaces the draft of `e2e.id` if it already exists. In the copy, `Bundle-SymbolicName` is set to `e2e.id`; every other file is the same. The values of `e2e.parameters` are then set on the copy, and the copy is deployed. The original iFlow on the tenant is never read or changed.
+2. **Copies next**: each entry with an `e2e` block, in declaration order. A copy of `packages/<package>/<id>/` is created as `e2e.id` in `e2e.package`, or replaces the draft of `e2e.id` if it already exists. In the copy, `Bundle-SymbolicName` is set to `e2e.id`; every other file is the same. The values of `e2e.parameters` are then set on the copy, and the copy is deployed. The original iFlow on the tenant is never read or changed by the copy.
+3. **Live originals last**: each entry with `e2e_live: true`, in declaration order. The content of `packages/<package>/<id>/` is sent to the draft of the iFlow `<id>`, like `inco push`, then the iFlow is deployed under its own ID. It must already exist on the tenant: it is never created. No parameter is set: the original keeps the externalized parameter values configured on the tenant, and `e2e.parameters` only apply to the copy.
 
 Rules to know:
 
@@ -186,10 +193,12 @@ Rules to know:
 - **The end-to-end package is created by hand** in the Web UI, once: inco never creates packages.
 - **Deployment rights**: the service key must allow creating, configuring and deploying iFlows, and reading their runtime state and endpoints.
 - **Mock drafts are overwritten**, as with `inco push`: pull before editing a mock in the Web UI.
+- **Live originals are overwritten and redeployed**: with `e2e_live: true`, the real iFlow's draft gets the local content, as with `inco push`, and that content is deployed on the tenant. Use it on a test tenant only, and pull before editing the iFlow in the Web UI.
+- **Live originals use the tenant's configuration**: live tests run with the parameter values configured on the tenant, not with the `parameters.prop` of the sources. Configure them there to point to the partners' test environments. The original and its copy need different sender addresses.
 
 ### Contract file
 
-When every entry succeeds, inco writes `<projectRoot>/build/e2e/deployment.json` for the test runner:
+inco maintains `<projectRoot>/build/e2e/deployment.json` for the test runner:
 
 ```json
 {
@@ -197,6 +206,7 @@ When every entry succeeds, inco writes `<projectRoot>/build/e2e/deployment.json`
     {
       "id": "<MOCK IFLOW ID>",
       "package": "<E2E PACKAGE ID>",
+      "suite": "mock",
       "source": { "id": "<MOCK IFLOW ID>", "package": "<E2E PACKAGE ID>" },
       "fingerprint": "<sha256>",
       "endpoints": ["https://<tenant runtime>/http/<mock path>"]
@@ -204,21 +214,30 @@ When every entry succeeds, inco writes `<projectRoot>/build/e2e/deployment.json`
     {
       "id": "<IFLOW ID>_E2E",
       "package": "<E2E PACKAGE ID>",
+      "suite": "mock",
       "source": { "id": "<IFLOW ID>", "package": "<PACKAGE ID>" },
       "fingerprint": "<sha256>",
       "endpoints": ["https://<tenant runtime>/http/e2e/<path>"]
+    },
+    {
+      "id": "<IFLOW ID>",
+      "package": "<PACKAGE ID>",
+      "suite": "live",
+      "source": { "id": "<IFLOW ID>", "package": "<PACKAGE ID>" },
+      "fingerprint": "<sha256>",
+      "endpoints": ["https://<tenant runtime>/http/<path>"]
     }
   ]
 }
 ```
 
-- `deployments` follows the deployment order. `endpoints` lists the URLs of the iFlow's entry points, or `[]` if it has none. The tenant lists them a few seconds after the start, so inco waits up to 60 seconds for at least one to appear before writing `[]`: an iFlow without an HTTP sender adds about a minute to the run.
+- `deployments` lists the `mock` suite, then the `live` suite, each in deployment order. A contract written before suites existed has no `suite`: its entries are read as `mock`. `endpoints` lists the URLs of the iFlow's entry points, or `[]` if it has none. The tenant lists them a few seconds after the start, so inco waits up to 60 seconds for at least one to appear before writing `[]`: an iFlow without an HTTP sender adds about a minute to the run.
 - `fingerprint` identifies the content of the source folder `packages/<source.package>/<source.id>/`. A test runner can recompute it to detect a folder changed since the last deployment. It is the SHA-256 of the `sha256sum` listing of the folder's files, sorted by path:
 
   ```
   cd packages/<package>/<id> && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum
   ```
 
-- The file is deleted at the start of every run. If any entry fails, or if authentication fails, it is not written, so tests never run against a partial or outdated deployment.
+- At the start of every run, the entries of the deployed suites are removed from the file, and the entries of the other suite are kept (the file is deleted if none remain). Its entries are added back only when every deployment of the run succeeds. If any deployment fails, or if authentication fails, the deployed suites have no entry, so their tests never run against a partial or outdated deployment. A run with `--suite live` therefore keeps the `mock` entries, and the reverse.
 
-If an entry fails, the other entries are still processed, a `FAILURE` line names the iFlow, and the command exits with an error. Without any `purpose: e2e` or `e2e` entry, the command prints a message, contacts no tenant and exits successfully.
+If a deployment fails, the others are still processed, a `FAILURE` line names the iFlow, and the command exits with an error. Without any `purpose: e2e`, `e2e` or `e2e_live` entry for the deployed suites, the command prints a message, contacts no tenant, leaves the contract file unchanged and exits successfully.

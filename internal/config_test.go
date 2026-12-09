@@ -87,6 +87,10 @@ artifacts:
     package: MyPackageE2E
     version: active
     purpose: e2e
+  - id: MyLive
+    package: MyPackage
+    version: active
+    e2e_live: true
 `))
 	require.Equal(t, []Artifact{
 		{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{
@@ -94,7 +98,9 @@ artifacts:
 			Parameters: map[string]string{"receiver_address": "https://mock.example/flows"},
 		}},
 		{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: PurposeE2E},
+		{ID: "MyLive", Package: "MyPackage", Version: "active", E2ELive: true},
 	}, cfg.Artifacts)
+	require.False(t, cfg.Artifacts[0].E2ELive)
 }
 
 func TestArtifactValidateE2E(t *testing.T) {
@@ -120,6 +126,9 @@ func TestArtifactValidateE2E(t *testing.T) {
 		{"SamePackage", copyOf("MyIflow_E2E", "MyPackage"), false},
 		{"UnknownPurpose", Artifact{ID: "MyMock", Package: "p", Version: "active", Purpose: "mock"}, false},
 		{"PurposeAndE2E", func() Artifact { a := copyOf("MyIflow_E2E", "MyPackageE2E"); a.Purpose = "e2e"; return a }(), false},
+		{"ValidLive", Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2ELive: true}, true},
+		{"ValidCopyAndLive", func() Artifact { a := copyOf("MyIflow_E2E", "MyPackageE2E"); a.E2ELive = true; return a }(), true},
+		{"PurposeAndLive", Artifact{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: "e2e", E2ELive: true}, false},
 		{"BaseValidation", Artifact{ID: "MyIflow", Package: "MyPackage", E2E: &E2EDeployment{ID: "x", Package: "y"}}, false},
 	}
 	for _, tt := range tests {
@@ -132,4 +141,19 @@ func TestArtifactValidateE2E(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseSuites(t *testing.T) {
+	suites, err := ParseSuites("")
+	require.NoError(t, err)
+	require.Equal(t, []string{SuiteMock, SuiteLive}, suites)
+	suites, err = ParseSuites("live")
+	require.NoError(t, err)
+	require.Equal(t, []string{SuiteLive}, suites)
+	suites, err = ParseSuites("mock")
+	require.NoError(t, err)
+	require.Equal(t, []string{SuiteMock}, suites)
+	_, err = ParseSuites("smoke")
+	require.ErrorIs(t, err, ErrUnknownSuite)
+	require.ErrorContains(t, err, "mock, live")
 }

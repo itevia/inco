@@ -44,10 +44,13 @@ type E2EContract struct {
 	Deployments []E2EDeployed `json:"deployments"`
 }
 
-// E2EDeployed is one deployed iFlow in the contract file.
+// E2EDeployed is one deployed iFlow in the contract file. Suite is SuiteMock
+// or SuiteLive; an empty Suite, from a contract written before suites, means
+// SuiteMock.
 type E2EDeployed struct {
 	ID          string    `json:"id"`
 	Package     string    `json:"package"`
+	Suite       string    `json:"suite"`
 	Source      E2ESource `json:"source"`
 	Fingerprint string    `json:"fingerprint"`
 	Endpoints   []string  `json:"endpoints"`
@@ -59,34 +62,92 @@ type E2ESource struct {
 	Package string `json:"package"`
 }
 
-// SelectE2E returns the entries `inco e2e deploy` processes, in processing
-// order: the entries with a purpose (mocks) first, then the entries with an
-// e2e block, each group in declaration order. Other entries are left out.
-func SelectE2E(artifacts []Artifact) []Artifact {
-	var mocks, copies []Artifact
+// E2EKind is how an end-to-end deployment is made from its entry.
+type E2EKind string
+
+const (
+	// E2EKindMock deploys a purpose: e2e entry under its own ID (suite mock).
+	E2EKindMock E2EKind = "mock"
+	// E2EKindCopy deploys the copy e2e.id of an entry (suite mock).
+	E2EKindCopy E2EKind = "copy"
+	// E2EKindLive deploys the original of an e2e_live entry under its own ID (suite live).
+	E2EKindLive E2EKind = "live"
+)
+
+// Suite is the end-to-end suite of the deployment kind.
+func (k E2EKind) Suite() string {
+	if k == E2EKindLive {
+		return SuiteLive
+	}
+	return SuiteMock
+}
+
+// E2EPlanned is one deployment `inco e2e deploy` makes from an entry. An
+// entry with both an e2e block and e2e_live gives two of them.
+type E2EPlanned struct {
+	Artifact Artifact
+	Kind     E2EKind
+}
+
+// ID is the ID of the deployed iFlow: e2e.id for a copy, the entry's ID otherwise.
+func (d E2EPlanned) ID() string {
+	if d.Kind == E2EKindCopy && d.Artifact.E2E != nil && d.Artifact.E2E.ID != "" {
+		return d.Artifact.E2E.ID
+	}
+	return d.Artifact.ID
+}
+
+// SelectE2E returns the deployments `inco e2e deploy` makes for the given
+// suites, in processing order: the entries with a purpose (mocks), then the
+// copies of the entries with an e2e block, then the originals of the entries
+// with e2e_live, each group in declaration order. Other entries are left out.
+func SelectE2E(artifacts []Artifact, suites []string) []E2EPlanned {
+	var mocks, copies, lives []E2EPlanned
 	for _, a := range artifacts {
 		switch {
 		case a.Purpose != "":
-			mocks = append(mocks, a)
+			mocks = append(mocks, E2EPlanned{Artifact: a, Kind: E2EKindMock})
 		case a.E2E != nil:
-			copies = append(copies, a)
+			copies = append(copies, E2EPlanned{Artifact: a, Kind: E2EKindCopy})
+		}
+		if a.E2ELive {
+			lives = append(lives, E2EPlanned{Artifact: a, Kind: E2EKindLive})
 		}
 	}
-	return append(mocks, copies...)
+	var selected []E2EPlanned
+	for _, d := range append(append(mocks, copies...), lives...) {
+		if containsSuite(suites, d.Kind.Suite()) {
+			selected = append(selected, d)
+		}
+	}
+	return selected
 }
 
-// DeployE2E deploys the end-to-end iFlows declared in artifacts (see
-// SelectE2E) and writes rootDir/build/e2e/deployment.json when all of them
-// succeed. The contract file is deleted first, so that a failed run never
-// leaves one behind. Each entry is processed even if others fail.
-func DeployE2E(client IE2EDeployer, rootDir string, artifacts []Artifact, timeout time.Duration) error {
-	selected := SelectE2E(artifacts)
+func containsSuite(suites []string, suite string) bool {
+	for _, s := range suites {
+		if s == suite {
+			return true
+		}
+	}
+	return false
+}
+
+// DeployE2E deploys the end-to-end iFlows of the given suites declared in
+// artifacts (see SelectE2E) and updates rootDir/build/e2e/deployment.json.
+// Before contacting the tenant, the contract keeps only the entries of the
+// other suites (and is deleted if none remain), so that a failed run never
+// leaves an entry of a suite it was redeploying. When all deployments
+// succeed, their entries are added. Each deployment is processed even if
+// others fail. With nothing selected, the contract is left untouched.
+func DeployE2E(client IE2EDeployer, rootDir string, artifacts []Artifact, suites []string, timeout time.Duration) error {
+	selected := SelectE2E(artifacts, suites)
 	if len(selected) == 0 {
 		return nil
 	}
 	contractPath := filepath.Join(rootDir, filepath.FromSlash(E2EContractPath))
-	if err := os.Remove(contractPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("removing %s: %w", contractPath, err)
+	kept := keptDeployments(readContract(contractPath), suites)
+	if err := saveContract(contractPath, kept, false); err != nil {
+		return err
 	}
 	if err := client.RequestToken(); err != nil {
 		return fmt.Errorf("RequestToken: %w", err)
@@ -95,41 +156,91 @@ func DeployE2E(client IE2EDeployer, rootDir string, artifacts []Artifact, timeou
 		return fmt.Errorf("FetchCSRFToken: %w", err)
 	}
 
-	contract := E2EContract{Deployments: []E2EDeployed{}}
+	var deployments []E2EDeployed
 	failed := false
-	for _, artifact := range selected {
+	for _, planned := range selected {
 		var deployed E2EDeployed
 		var err error
-		if artifact.Purpose != "" {
-			deployed, err = deployE2EMock(client, rootDir, artifact, timeout)
-		} else {
-			deployed, err = deployE2ECopy(client, rootDir, artifact, timeout)
+		switch planned.Kind {
+		case E2EKindCopy:
+			deployed, err = deployE2ECopy(client, rootDir, planned.Artifact, timeout)
+		default:
+			deployed, err = deployE2EOriginal(client, rootDir, planned.Artifact, planned.Kind.Suite(), timeout)
 		}
 		if err != nil {
-			fmt.Printf("FAILURE deploying %s, %v\n", e2eDeployedID(artifact), err)
+			fmt.Printf("FAILURE deploying %s, %v\n", planned.ID(), err)
 			failed = true
 			continue
 		}
-		fmt.Printf("SUCCESS deploying %s in %s from %s\n", deployed.ID, deployed.Package, ArtifactDir(rootDir, artifact))
-		contract.Deployments = append(contract.Deployments, deployed)
+		fmt.Printf("SUCCESS deploying %s in %s from %s\n", deployed.ID, deployed.Package, ArtifactDir(rootDir, planned.Artifact))
+		deployments = append(deployments, deployed)
 	}
 	if failed {
-		return fmt.Errorf("some end-to-end deployments failed, %s not written", E2EContractPath)
+		return fmt.Errorf("some end-to-end deployments failed, %s not updated for suite %s", E2EContractPath, strings.Join(suites, ", "))
 	}
-	return writeContract(contractPath, contract)
+	return saveContract(contractPath, append(kept, deployments...), true)
 }
 
-// e2eDeployedID is the ID of the iFlow deployed for the entry: e2e.id for a copy.
-func e2eDeployedID(a Artifact) string {
-	if a.Purpose == "" && a.E2E != nil && a.E2E.ID != "" {
-		return a.E2E.ID
+// readContract returns the deployments of the contract at path. A missing or
+// unreadable file, or one that is not a contract, has no deployment. An
+// empty suite is read as SuiteMock.
+func readContract(path string) []E2EDeployed {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
 	}
-	return a.ID
+	var contract E2EContract
+	if err := json.Unmarshal(data, &contract); err != nil {
+		return nil
+	}
+	for i := range contract.Deployments {
+		if contract.Deployments[i].Suite == "" {
+			contract.Deployments[i].Suite = SuiteMock
+		}
+	}
+	return contract.Deployments
 }
 
-// deployE2EMock sends the local folder to the draft of the existing iFlow
-// (like push, never creating it), then deploys it.
-func deployE2EMock(client IE2EDeployer, rootDir string, artifact Artifact, timeout time.Duration) (E2EDeployed, error) {
+// keptDeployments returns the deployments that are not in the given suites.
+func keptDeployments(deployments []E2EDeployed, suites []string) []E2EDeployed {
+	kept := []E2EDeployed{}
+	for _, d := range deployments {
+		if !containsSuite(suites, d.Suite) {
+			kept = append(kept, d)
+		}
+	}
+	return kept
+}
+
+// saveContract writes deployments to path, ordered by suite (mock, then live)
+// and keeping their order within a suite, or deletes the file when there is
+// none. announce prints where the contract was written.
+func saveContract(path string, deployments []E2EDeployed, announce bool) error {
+	if len(deployments) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("removing %s: %w", path, err)
+		}
+		return nil
+	}
+	sorted := append([]E2EDeployed{}, deployments...)
+	sort.SliceStable(sorted, func(i, j int) bool { return suiteRank(sorted[i].Suite) < suiteRank(sorted[j].Suite) })
+	return writeContract(path, E2EContract{Deployments: sorted}, announce)
+}
+
+func suiteRank(suite string) int {
+	for i, s := range Suites {
+		if s == suite {
+			return i
+		}
+	}
+	return len(Suites)
+}
+
+// deployE2EOriginal sends the local folder to the draft of the existing iFlow
+// (like push, never creating it), then deploys it under its own ID, without
+// setting any parameter. It serves mocks (suite mock) and live originals
+// (suite live).
+func deployE2EOriginal(client IE2EDeployer, rootDir string, artifact Artifact, suite string, timeout time.Duration) (E2EDeployed, error) {
 	if err := artifact.ValidateE2E(); err != nil {
 		return E2EDeployed{}, err
 	}
@@ -152,6 +263,7 @@ func deployE2EMock(client IE2EDeployer, rootDir string, artifact Artifact, timeo
 	return E2EDeployed{
 		ID:          artifact.ID,
 		Package:     artifact.Package,
+		Suite:       suite,
 		Source:      E2ESource{ID: artifact.ID, Package: artifact.Package},
 		Fingerprint: fingerprint,
 		Endpoints:   endpoints,
@@ -199,6 +311,7 @@ func deployE2ECopy(client IE2EDeployer, rootDir string, artifact Artifact, timeo
 	return E2EDeployed{
 		ID:          copyID,
 		Package:     copyPackage,
+		Suite:       SuiteMock,
 		Source:      E2ESource{ID: artifact.ID, Package: artifact.Package},
 		Fingerprint: fingerprint,
 		Endpoints:   endpoints,
@@ -307,7 +420,7 @@ func waitForRuntime(client IE2EDeployer, id, previousDeployedOn string, wasDeplo
 }
 
 // writeContract writes the contract as indented JSON, creating its folders.
-func writeContract(path string, contract E2EContract) error {
+func writeContract(path string, contract E2EContract, announce bool) error {
 	data, err := json.MarshalIndent(contract, "", "  ")
 	if err != nil {
 		return err
@@ -318,7 +431,9 @@ func writeContract(path string, contract E2EContract) error {
 	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
-	fmt.Printf("Contract written to %s\n", path)
+	if announce {
+		fmt.Printf("Contract written to %s\n", path)
+	}
 	return nil
 }
 

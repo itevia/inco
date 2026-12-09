@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -176,6 +177,10 @@ func captureStdout(t *testing.T, run func()) string {
 var (
 	mockEntry = Artifact{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: PurposeE2E}
 	copyEntry = Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{ID: "MyIflow_E2E", Package: "MyPackageE2E"}}
+	liveEntry = Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2ELive: true}
+	// copyAndLiveEntry has a copy in the mock suite and its original in the live suite.
+	copyAndLiveEntry = Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2ELive: true,
+		E2E: &E2EDeployment{ID: "MyIflow_E2E", Package: "MyPackageE2E", Parameters: map[string]string{"receiver_address": "https://mock.example/flows"}}}
 )
 
 func TestWaitForRuntime(t *testing.T) {
@@ -221,7 +226,7 @@ func TestWaitForRuntime(t *testing.T) {
 	}
 }
 
-func TestDeployE2EMock(t *testing.T) {
+func TestDeployE2EOriginal(t *testing.T) {
 	fastPolling(t)
 	t.Run("UpdatedAndDeployed", func(t *testing.T) {
 		root := t.TempDir()
@@ -230,12 +235,12 @@ func TestDeployE2EMock(t *testing.T) {
 		tenant.deploysOK("MyMock")
 		tenant.endpoints["MyMock"] = []string{"https://rt/http/mock"}
 
-		deployed, err := deployE2EMock(tenant, root, mockEntry, time.Second)
+		deployed, err := deployE2EOriginal(tenant, root, mockEntry, SuiteMock, time.Second)
 		require.NoError(t, err)
 		fingerprint, err := fingerprintDir(dir)
 		require.NoError(t, err)
 		require.Equal(t, E2EDeployed{
-			ID: "MyMock", Package: "MyPackageE2E", Source: E2ESource{ID: "MyMock", Package: "MyPackageE2E"},
+			ID: "MyMock", Package: "MyPackageE2E", Suite: SuiteMock, Source: E2ESource{ID: "MyMock", Package: "MyPackageE2E"},
 			Fingerprint: fingerprint, Endpoints: []string{"https://rt/http/mock"},
 		}, deployed)
 		require.Equal(t, []string{"upload MyMock", "runtime MyMock", "deploy MyMock", "runtime MyMock", "runtime MyMock", "endpoints MyMock"}, tenant.calls)
@@ -250,7 +255,7 @@ func TestDeployE2EMock(t *testing.T) {
 		tenant.endpoints["MyMock"] = []string{"https://rt/http/mock"}
 		tenant.endpointsDelay["MyMock"] = 2
 
-		deployed, err := deployE2EMock(tenant, root, mockEntry, time.Second)
+		deployed, err := deployE2EOriginal(tenant, root, mockEntry, SuiteMock, time.Second)
 		require.NoError(t, err)
 		require.Equal(t, []string{"https://rt/http/mock"}, deployed.Endpoints)
 		require.Len(t, tenant.callsMatching("endpoints MyMock"), 3)
@@ -261,7 +266,7 @@ func TestDeployE2EMock(t *testing.T) {
 		tenant := newFakeTenant()
 		tenant.deploysOK("MyMock")
 
-		deployed, err := deployE2EMock(tenant, root, mockEntry, time.Second)
+		deployed, err := deployE2EOriginal(tenant, root, mockEntry, SuiteMock, time.Second)
 		require.NoError(t, err)
 		require.Equal(t, []string{}, deployed.Endpoints)
 		require.Greater(t, len(tenant.callsMatching("endpoints MyMock")), 1)
@@ -272,13 +277,41 @@ func TestDeployE2EMock(t *testing.T) {
 		tenant := newFakeTenant()
 		tenant.uploadErr["MyMock"] = fmt.Errorf("%w: 404 - Integration design time artifact not found", ErrUnexpectedStatusCode)
 
-		_, err := deployE2EMock(tenant, root, mockEntry, time.Second)
+		_, err := deployE2EOriginal(tenant, root, mockEntry, SuiteMock, time.Second)
 		require.ErrorContains(t, err, "Integration design time artifact not found")
 		require.Equal(t, []string{"upload MyMock"}, tenant.calls)
 	})
+	t.Run("LiveOriginalUpdatedAndDeployedWithoutParameters", func(t *testing.T) {
+		root := t.TempDir()
+		dir := writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyIflow")
+		tenant.endpoints["MyIflow"] = []string{"https://rt/cxf/orders"}
+
+		deployed, err := deployE2EOriginal(tenant, root, copyAndLiveEntry, SuiteLive, time.Second)
+		require.NoError(t, err)
+		fingerprint, err := fingerprintDir(dir)
+		require.NoError(t, err)
+		require.Equal(t, E2EDeployed{
+			ID: "MyIflow", Package: "MyPackage", Suite: SuiteLive, Source: E2ESource{ID: "MyIflow", Package: "MyPackage"},
+			Fingerprint: fingerprint, Endpoints: []string{"https://rt/cxf/orders"},
+		}, deployed)
+		require.Equal(t, []string{"upload MyIflow", "runtime MyIflow", "deploy MyIflow", "runtime MyIflow", "runtime MyIflow", "endpoints MyIflow"}, tenant.calls)
+		require.Contains(t, zipContents(t, tenant.contents["MyIflow"])["META-INF/MANIFEST.MF"], "\nBundle-SymbolicName: MyIflow; singleton:=true\n")
+	})
+	t.Run("LiveMockRejected", func(t *testing.T) {
+		root := t.TempDir()
+		writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		entry := mockEntry
+		entry.E2ELive = true
+		_, err := deployE2EOriginal(tenant, root, entry, SuiteLive, time.Second)
+		require.ErrorIs(t, err, ErrInvalidArtifact)
+		require.Empty(t, tenant.calls)
+	})
 	t.Run("MissingFolder", func(t *testing.T) {
 		tenant := newFakeTenant()
-		_, err := deployE2EMock(tenant, t.TempDir(), mockEntry, time.Second)
+		_, err := deployE2EOriginal(tenant, t.TempDir(), mockEntry, SuiteMock, time.Second)
 		require.Error(t, err)
 		require.Empty(t, tenant.calls)
 	})
@@ -298,7 +331,7 @@ func TestDeployE2ECopy(t *testing.T) {
 		fingerprint, err := fingerprintDir(dir)
 		require.NoError(t, err)
 		require.Equal(t, E2EDeployed{
-			ID: "MyIflow_E2E", Package: "MyPackageE2E", Source: E2ESource{ID: "MyIflow", Package: "MyPackage"},
+			ID: "MyIflow_E2E", Package: "MyPackageE2E", Suite: SuiteMock, Source: E2ESource{ID: "MyIflow", Package: "MyPackage"},
 			Fingerprint: fingerprint, Endpoints: []string{"https://rt/http/e2e"},
 		}, deployed)
 		require.Equal(t, []string{
@@ -395,9 +428,24 @@ func TestSelectE2E(t *testing.T) {
 	plain := Artifact{ID: "Plain", Package: "MyPackage", Version: "active"}
 	badPurpose := Artifact{ID: "Bad", Package: "MyPackage", Version: "active", Purpose: "mock"}
 	secondCopy := Artifact{ID: "Other", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{ID: "Other_E2E", Package: "MyPackageE2E"}}
-	require.Equal(t, []Artifact{mockEntry, badPurpose, copyEntry, secondCopy},
-		SelectE2E([]Artifact{copyEntry, plain, mockEntry, secondCopy, badPurpose}))
-	require.Empty(t, SelectE2E([]Artifact{plain}))
+	liveOnly := Artifact{ID: "Live", Package: "MyPackage", Version: "active", E2ELive: true}
+	all := []Artifact{copyAndLiveEntry, plain, liveOnly, mockEntry, secondCopy, badPurpose}
+
+	require.Equal(t, []E2EPlanned{
+		{mockEntry, E2EKindMock}, {badPurpose, E2EKindMock},
+		{copyAndLiveEntry, E2EKindCopy}, {secondCopy, E2EKindCopy},
+		{copyAndLiveEntry, E2EKindLive}, {liveOnly, E2EKindLive},
+	}, SelectE2E(all, Suites))
+	require.Equal(t, []E2EPlanned{{copyAndLiveEntry, E2EKindLive}, {liveOnly, E2EKindLive}}, SelectE2E(all, []string{SuiteLive}))
+	require.Equal(t, []E2EPlanned{
+		{mockEntry, E2EKindMock}, {badPurpose, E2EKindMock}, {copyAndLiveEntry, E2EKindCopy}, {secondCopy, E2EKindCopy},
+	}, SelectE2E(all, []string{SuiteMock}))
+	require.Empty(t, SelectE2E([]Artifact{plain}, Suites))
+	require.Empty(t, SelectE2E([]Artifact{mockEntry, copyEntry}, []string{SuiteLive}))
+
+	planned := SelectE2E([]Artifact{copyAndLiveEntry}, Suites)
+	require.Equal(t, "MyIflow_E2E", planned[0].ID())
+	require.Equal(t, "MyIflow", planned[1].ID())
 }
 
 func contractPath(root string) string {
@@ -409,13 +457,228 @@ func writeOldContract(t *testing.T, root string) {
 	writeFiles(t, root, map[string]string{"build/e2e/deployment.json": `{"deployments":[]}`})
 }
 
+// writeContractJSON writes build/e2e/deployment.json with the given content.
+func writeContractJSON(t *testing.T, root, content string) {
+	t.Helper()
+	writeFiles(t, root, map[string]string{"build/e2e/deployment.json": content})
+}
+
+// contractEntries returns "<id> <suite> <fingerprint>" for each entry of the contract.
+func contractEntries(t *testing.T, root string) []string {
+	t.Helper()
+	data, err := os.ReadFile(contractPath(root))
+	require.NoError(t, err)
+	var contract E2EContract
+	require.NoError(t, json.Unmarshal(data, &contract))
+	var out []string
+	for _, d := range contract.Deployments {
+		out = append(out, d.ID+" "+d.Suite+" "+d.Fingerprint)
+	}
+	return out
+}
+
+const mockSuiteContract = `{"deployments":[
+  {"id":"MyMock","package":"MyPackageE2E","suite":"mock","source":{"id":"MyMock","package":"MyPackageE2E"},"fingerprint":"f-mock","endpoints":[]},
+  {"id":"MyIflow_E2E","package":"MyPackageE2E","suite":"mock","source":{"id":"MyIflow","package":"MyPackage"},"fingerprint":"f-copy","endpoints":[]}
+]}`
+
+func TestDeployE2ESuites(t *testing.T) {
+	fastPolling(t)
+	t.Run("LiveOriginalsLast", func(t *testing.T) {
+		root := t.TempDir()
+		dir := writeIflow(t, root, "MyPackage", "MyIflow")
+		writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyMock")
+		tenant.deploysOK("MyIflow_E2E")
+		tenant.deploysOK("MyIflow")
+		tenant.configurations["MyIflow_E2E"] = []Configuration{{Key: "receiver_address", DataType: "xsd:string"}}
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{copyAndLiveEntry, mockEntry}, Suites, time.Second))
+		})
+		require.Less(t, indexOf(tenant.calls, "deploy MyMock"), indexOf(tenant.calls, "deploy MyIflow_E2E"))
+		require.Less(t, indexOf(tenant.calls, "deploy MyIflow_E2E"), indexOf(tenant.calls, "deploy MyIflow"))
+		require.Equal(t, []string{"set MyIflow_E2E receiver_address"}, tenant.callsMatching("set "))
+		require.NotContains(t, tenant.calls, "configurations MyIflow")
+		fingerprint, err := fingerprintDir(dir)
+		require.NoError(t, err)
+		entries := contractEntries(t, root)
+		require.Len(t, entries, 3)
+		require.Equal(t, "MyIflow live "+fingerprint, entries[2])
+	})
+	t.Run("LiveSuiteOnly", func(t *testing.T) {
+		root := t.TempDir()
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyIflow")
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{mockEntry, copyAndLiveEntry}, []string{SuiteLive}, time.Second))
+		})
+		require.Equal(t, []string{"upload MyIflow"}, tenant.callsMatching("upload "))
+		require.Equal(t, []string{"deploy MyIflow"}, tenant.callsMatching("deploy "))
+		require.Empty(t, tenant.callsMatching("create "))
+	})
+	t.Run("MockSuiteOnly", func(t *testing.T) {
+		root := t.TempDir()
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyMock")
+		tenant.deploysOK("MyIflow_E2E")
+		tenant.configurations["MyIflow_E2E"] = []Configuration{{Key: "receiver_address", DataType: "xsd:string"}}
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{mockEntry, copyAndLiveEntry}, []string{SuiteMock}, time.Second))
+		})
+		require.Equal(t, []string{"deploy MyMock", "deploy MyIflow_E2E"}, tenant.callsMatching("deploy "))
+		require.Empty(t, tenant.callsMatching("upload MyIflow"))
+	})
+	t.Run("OtherSuiteKept", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, mockSuiteContract)
+		dir := writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyIflow")
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{liveEntry}, []string{SuiteLive}, time.Second))
+		})
+		fingerprint, err := fingerprintDir(dir)
+		require.NoError(t, err)
+		require.Equal(t, []string{"MyMock mock f-mock", "MyIflow_E2E mock f-copy", "MyIflow live " + fingerprint}, contractEntries(t, root))
+	})
+	t.Run("MockSuiteWrittenBeforeKeptLiveEntries", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, `{"deployments":[{"id":"MyIflow","package":"MyPackage","suite":"live","source":{"id":"MyIflow","package":"MyPackage"},"fingerprint":"f-live","endpoints":[]}]}`)
+		mockDir := writeIflow(t, root, "MyPackageE2E", "MyMock")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyMock")
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{mockEntry}, []string{SuiteMock}, time.Second))
+		})
+		fingerprint, err := fingerprintDir(mockDir)
+		require.NoError(t, err)
+		require.Equal(t, []string{"MyMock mock " + fingerprint, "MyIflow live f-live"}, contractEntries(t, root))
+	})
+	t.Run("SelectedSuiteReplaced", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, `{"deployments":[{"id":"MyIflow","package":"MyPackage","suite":"live","source":{"id":"MyIflow","package":"MyPackage"},"fingerprint":"old","endpoints":[]}]}`)
+		dir := writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyIflow")
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{liveEntry}, []string{SuiteLive}, time.Second))
+		})
+		fingerprint, err := fingerprintDir(dir)
+		require.NoError(t, err)
+		require.Equal(t, []string{"MyIflow live " + fingerprint}, contractEntries(t, root))
+	})
+	t.Run("EntryWithoutSuite", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, `{"deployments":[{"id":"MyMock","package":"MyPackageE2E","source":{"id":"MyMock","package":"MyPackageE2E"},"fingerprint":"f-mock","endpoints":[]}]}`)
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyIflow")
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{liveEntry}, []string{SuiteLive}, time.Second))
+		})
+		entries := contractEntries(t, root)
+		require.Len(t, entries, 2)
+		require.Equal(t, "MyMock mock f-mock", entries[0])
+	})
+	t.Run("InvalidContractTreatedAsEmpty", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, `not json`)
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.deploysOK("MyIflow")
+
+		captureStdout(t, func() {
+			require.NoError(t, DeployE2E(tenant, root, []Artifact{liveEntry}, []string{SuiteLive}, time.Second))
+		})
+		require.Len(t, contractEntries(t, root), 1)
+	})
+	t.Run("FailureRemovesTheContract", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, mockSuiteContract)
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.createErr["MyIflow_E2E"] = errors.New("403 - forbidden")
+
+		captureStdout(t, func() {
+			require.Error(t, DeployE2E(tenant, root, []Artifact{copyEntry}, []string{SuiteMock}, time.Second))
+		})
+		require.NoFileExists(t, contractPath(root))
+	})
+	t.Run("FailureKeepsTheOtherSuite", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, `{"deployments":[
+  {"id":"MyMock","package":"MyPackageE2E","suite":"mock","source":{"id":"MyMock","package":"MyPackageE2E"},"fingerprint":"f-mock","endpoints":[]},
+  {"id":"MyIflow","package":"MyPackage","suite":"live","source":{"id":"MyIflow","package":"MyPackage"},"fingerprint":"old","endpoints":[]}
+]}`)
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.uploadErr["MyIflow"] = errors.New("404 - not found")
+
+		var err error
+		out := captureStdout(t, func() {
+			err = DeployE2E(tenant, root, []Artifact{liveEntry}, []string{SuiteLive}, time.Second)
+		})
+		require.Error(t, err)
+		require.Contains(t, out, "FAILURE deploying MyIflow, upload: 404 - not found")
+		require.Equal(t, []string{"MyMock mock f-mock"}, contractEntries(t, root))
+	})
+	t.Run("CopyFailureNamesTheCopy", func(t *testing.T) {
+		root := t.TempDir()
+		writeIflow(t, root, "MyPackage", "MyIflow")
+		tenant := newFakeTenant()
+		tenant.createErr["MyIflow_E2E"] = errors.New("403 - forbidden")
+		tenant.uploadErr["MyIflow"] = errors.New("404 - not found")
+
+		var err error
+		out := captureStdout(t, func() {
+			err = DeployE2E(tenant, root, []Artifact{copyAndLiveEntry}, Suites, time.Second)
+		})
+		require.Error(t, err)
+		require.Contains(t, out, "FAILURE deploying MyIflow_E2E, create: 403 - forbidden")
+		require.Contains(t, out, "FAILURE deploying MyIflow, upload: 404 - not found")
+	})
+	t.Run("AuthenticationFailureKeepsTheOtherSuite", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, mockSuiteContract)
+		tenant := newFakeTenant()
+		tenant.tokenErr = errors.New("401")
+
+		err := DeployE2E(tenant, root, []Artifact{liveEntry}, []string{SuiteLive}, time.Second)
+		require.ErrorContains(t, err, "RequestToken: 401")
+		require.Equal(t, []string{"MyMock mock f-mock", "MyIflow_E2E mock f-copy"}, contractEntries(t, root))
+	})
+	t.Run("NothingSelectedLeavesTheContractUntouched", func(t *testing.T) {
+		root := t.TempDir()
+		writeContractJSON(t, root, mockSuiteContract)
+		tenant := newFakeTenant()
+
+		require.NoError(t, DeployE2E(tenant, root, []Artifact{mockEntry, copyEntry}, []string{SuiteLive}, time.Second))
+		require.Empty(t, tenant.calls)
+		data, err := os.ReadFile(contractPath(root))
+		require.NoError(t, err)
+		require.Equal(t, mockSuiteContract, string(data))
+	})
+}
+
 func TestDeployE2E(t *testing.T) {
 	fastPolling(t)
 	t.Run("NothingToDeploy", func(t *testing.T) {
 		root := t.TempDir()
 		writeOldContract(t, root)
 		tenant := newFakeTenant()
-		require.NoError(t, DeployE2E(tenant, root, []Artifact{{ID: "Plain", Package: "p", Version: "active"}}, time.Second))
+		require.NoError(t, DeployE2E(tenant, root, []Artifact{{ID: "Plain", Package: "p", Version: "active"}}, Suites, time.Second))
 		require.Empty(t, tenant.calls)
 	})
 	t.Run("MocksFirstAndContractWritten", func(t *testing.T) {
@@ -431,7 +694,7 @@ func TestDeployE2E(t *testing.T) {
 
 		var err error
 		out := captureStdout(t, func() {
-			err = DeployE2E(tenant, root, []Artifact{copyEntry, {ID: "Plain", Package: "MyPackage", Version: "active"}, mockEntry}, time.Second)
+			err = DeployE2E(tenant, root, []Artifact{copyEntry, {ID: "Plain", Package: "MyPackage", Version: "active"}, mockEntry}, Suites, time.Second)
 		})
 		require.NoError(t, err)
 		require.Equal(t, []string{"token", "csrf"}, tenant.calls[:2])
@@ -451,6 +714,7 @@ func TestDeployE2E(t *testing.T) {
     {
       "id": "MyMock",
       "package": "MyPackageE2E",
+      "suite": "mock",
       "source": {
         "id": "MyMock",
         "package": "MyPackageE2E"
@@ -461,6 +725,7 @@ func TestDeployE2E(t *testing.T) {
     {
       "id": "MyIflow_E2E",
       "package": "MyPackageE2E",
+      "suite": "mock",
       "source": {
         "id": "MyIflow",
         "package": "MyPackage"
@@ -485,7 +750,7 @@ func TestDeployE2E(t *testing.T) {
 
 		var err error
 		out := captureStdout(t, func() {
-			err = DeployE2E(tenant, root, []Artifact{mockEntry, copyEntry}, time.Second)
+			err = DeployE2E(tenant, root, []Artifact{mockEntry, copyEntry}, Suites, time.Second)
 		})
 		require.Error(t, err)
 		require.Contains(t, out, "FAILURE deploying MyMock, upload: 404 - not found")
@@ -503,7 +768,7 @@ func TestDeployE2E(t *testing.T) {
 
 		var err error
 		out := captureStdout(t, func() {
-			err = DeployE2E(tenant, root, []Artifact{sameID, badPurpose, copyEntry}, time.Second)
+			err = DeployE2E(tenant, root, []Artifact{sameID, badPurpose, copyEntry}, Suites, time.Second)
 		})
 		require.Error(t, err)
 		require.Contains(t, out, "FAILURE deploying Bad, invalid artifact: purpose \"mock\"")
@@ -520,7 +785,7 @@ func TestDeployE2E(t *testing.T) {
 		writeOldContract(t, root)
 		tenant := newFakeTenant()
 		tenant.tokenErr = errors.New("401")
-		err := DeployE2E(tenant, root, []Artifact{mockEntry}, time.Second)
+		err := DeployE2E(tenant, root, []Artifact{mockEntry}, Suites, time.Second)
 		require.ErrorContains(t, err, "RequestToken: 401")
 		require.Equal(t, []string{"token"}, tenant.calls)
 		require.NoFileExists(t, contractPath(root))
@@ -530,7 +795,7 @@ func TestDeployE2E(t *testing.T) {
 		writeOldContract(t, root)
 		tenant := newFakeTenant()
 		tenant.csrfErr = errors.New("403")
-		err := DeployE2E(tenant, root, []Artifact{mockEntry}, time.Second)
+		err := DeployE2E(tenant, root, []Artifact{mockEntry}, Suites, time.Second)
 		require.ErrorContains(t, err, "FetchCSRFToken: 403")
 		require.Equal(t, []string{"token", "csrf"}, tenant.calls)
 		require.NoFileExists(t, contractPath(root))
@@ -541,7 +806,7 @@ func TestDeployE2E(t *testing.T) {
 		read := func() []byte {
 			tenant := newFakeTenant()
 			tenant.deploysOK("MyIflow_E2E")
-			captureStdout(t, func() { require.NoError(t, DeployE2E(tenant, root, []Artifact{copyEntry}, time.Second)) })
+			captureStdout(t, func() { require.NoError(t, DeployE2E(tenant, root, []Artifact{copyEntry}, Suites, time.Second)) })
 			data, err := os.ReadFile(contractPath(root))
 			require.NoError(t, err)
 			return data

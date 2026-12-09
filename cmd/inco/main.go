@@ -48,8 +48,12 @@ func main() {
 				Commands: []*cli.Command{
 					{
 						Name:  "deploy",
-						Usage: "deploy the purpose: e2e iFlows, then the e2e copies, and write " + internal.E2EContractPath,
+						Usage: "deploy the purpose: e2e iFlows, then the e2e copies (suite mock), then the e2e_live originals (suite live), and update " + internal.E2EContractPath,
 						Flags: []cli.Flag{
+							&cli.StringFlag{
+								Name:  "suite",
+								Usage: "deploy only this suite: mock or live (default: both)",
+							},
 							&cli.DurationFlag{
 								Name:  "timeout",
 								Value: 5 * time.Minute,
@@ -57,7 +61,7 @@ func main() {
 							},
 						},
 						Action: func(_ context.Context, cmd *cli.Command) error {
-							return runE2EDeploy(cmd.Duration("timeout"))
+							return runE2EDeploy(cmd.String("suite"), cmd.Duration("timeout"))
 						},
 					},
 				},
