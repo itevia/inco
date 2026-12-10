@@ -85,9 +85,9 @@ Only integration flows (iFlows) are supported for now.
 | id       |string| Required - iFlow ID
 | package      |string| Required - Integration Suite package ID (its technical name, not its display name), also the folder name used to store the artifact: `packages/<package>/<id>/`
 | version     |string| Required - `active` or `x.x.x`
-| e2e         |[E2E]| Optional - test copy of this iFlow deployed by `inco e2e deploy`. Ignored by `pull` and `push`
+| e2e         |[E2E] or [[E2E]]| Optional - test copies of this iFlow deployed by `inco e2e deploy`: one E2E object (a `mock` copy) or a list of E2E objects, at most one per suite. Ignored by `pull` and `push`
 | purpose     |string| Optional - only `e2e`: the iFlow exists only for end-to-end tests (for example a mock) and is deployed as is by `inco e2e deploy`. Pulled and pushed like any other artifact
-| e2e_live    |bool| Optional, default `false` - the iFlow itself is deployed by `inco e2e deploy` for the live end-to-end suite, against the real test environments of its partners. Can be combined with `e2e`, not with `purpose: e2e`. Ignored by `pull` and `push`
+| e2e_live    |bool| Optional, default `false` - the iFlow itself is deployed by `inco e2e deploy` for the live end-to-end suite, against the real test environments of its partners. Can be combined with a `mock` copy, not with a `live` copy nor with `purpose: e2e`. Ignored by `pull` and `push`
 
 #### E2E Object
 
@@ -95,6 +95,7 @@ Only integration flows (iFlows) are supported for now.
 |------------|------|-----------------|
 | id         |string| Required - full ID of the test copy, written in full. Must differ from the artifact `id`
 | package    |string| Required - Integration Suite package ID holding the copy. Must differ from the artifact `package`
+| suite      |string| Optional, default `mock` - `mock` or `live`: the end-to-end suite the copy belongs to. Two copies of an artifact cannot share a suite
 | parameters |map[string]string| Optional - externalized parameter values set on the copy, such as sender paths or receiver addresses. Used as written, no variable substitution
 
 
@@ -128,6 +129,22 @@ artifacts:
       parameters:
         entrypoint_address: /e2e/<path>
         receiver_address: https://<tenant runtime>/http/<mock path>
+  - id: <SECURED IFLOW ID>
+    package: <PACKAGE ID>
+    version: active
+    e2e:
+      - id: <SECURED IFLOW ID>_E2E
+        package: <E2E PACKAGE ID>
+        parameters:
+          entrypoint_address: /e2e/<path>
+          entrypoint_authorization: RoleBased
+          receiver_address: https://<tenant runtime>/http/<mock path>
+      - id: <SECURED IFLOW ID>_Live
+        package: <E2E PACKAGE ID>
+        suite: live
+        parameters:
+          entrypoint_address: /live/<path>
+          entrypoint_authorization: RoleBased
   - id: <MOCK IFLOW ID>
     package: <E2E PACKAGE ID>
     version: active
@@ -174,18 +191,23 @@ If an artifact fails (invalid entry, missing local folder, rejected update), the
 
 This command deploys the iFlows that end-to-end tests run against. They are deployed on the tenant of the manifest, which should be a test tenant. Every deployment belongs to a suite:
 
-- `mock`: the mocks (`purpose: e2e`) and the copies (`e2e` block). Tests of this suite run against copies that call mocks;
-- `live`: the originals of the entries with `e2e_live: true`. Tests of this suite run against the real iFlow, which calls the real test environments of its partners.
+- `mock`: the mocks (`purpose: e2e`) and the `mock` copies (`e2e` objects without `suite`, or with `suite: mock`). Tests of this suite run against copies that call mocks;
+- `live`: the originals of the entries with `e2e_live: true`, and the `live` copies (`suite: live`). Tests of this suite run against an iFlow that calls the real test environments of its partners.
+
+An iFlow is tested live in one of two ways, never both:
+
+- **its original** (`e2e_live: true`), when the tests can call it as it is;
+- **a live copy** (`suite: live`), when its entry point must keep a production-only setting the tests cannot use, such as client certificate authentication. The copy has the same content and only overrides the parameters it lists, typically the sender address and authentication; the parameters it does not list, such as the partner's address and credential, keep the values of the iFlow content. The original is never sent nor deployed by the live suite.
 
 Without `--suite`, both suites are deployed. With `--suite mock` or `--suite live`, only that suite is deployed; any other value fails before contacting the tenant. The command only processes the entries of `artifacts` that have `purpose: e2e`, an `e2e` block or `e2e_live: true`, in this order:
 
 1. **Mocks first**: each `purpose: e2e` entry, in declaration order. The content of `packages/<package>/<id>/` is sent to the draft of the iFlow `<id>`, like `inco push`, then the iFlow is deployed. The mock must already exist on the tenant: it is never created.
-2. **Copies next**: each entry with an `e2e` block, in declaration order. A copy of `packages/<package>/<id>/` is created as `e2e.id` in `e2e.package`, or replaces the draft of `e2e.id` if it already exists. In the copy, `Bundle-SymbolicName` is set to `e2e.id`; every other file is the same. The values of `e2e.parameters` are then set on the copy, and the copy is deployed. The original iFlow on the tenant is never read or changed by the copy.
-3. **Live originals last**: each entry with `e2e_live: true`, in declaration order. The content of `packages/<package>/<id>/` is sent to the draft of the iFlow `<id>`, like `inco push`, then the iFlow is deployed under its own ID. It must already exist on the tenant: it is never created. No parameter is set: the original keeps the externalized parameter values configured on the tenant, and `e2e.parameters` only apply to the copy.
+2. **Mock copies next**: each `mock` copy, in declaration order. A copy of `packages/<package>/<id>/` is created with the copy's `id` in its `package`, or replaces the draft of that iFlow if it already exists. In the copy, `Bundle-SymbolicName` is set to the copy's `id`; every other file is the same. The copy's `parameters` are then set on it, and the copy is deployed. The original iFlow on the tenant is never read or changed by a copy.
+3. **Live suite last**, in declaration order: for each entry, its `live` copy, built and deployed like a mock copy, or else its original when it has `e2e_live: true`. The content of `packages/<package>/<id>/` is sent to the draft of the original `<id>`, like `inco push`, then the original is deployed under its own ID. It must already exist on the tenant: it is never created. No parameter is set on the original, and the `parameters` of the copies only apply to those copies.
 
 Rules to know:
 
-- **Parameters**: each key of `e2e.parameters` must be an externalized parameter of the iFlow, otherwise the entry fails before anything is deployed and the message names the key. Parameters not listed keep the values from the iFlow content. A copy usually needs its own sender path: two deployed iFlows cannot share an HTTP address.
+- **Parameters**: each key of a copy's `parameters` must be an externalized parameter of the iFlow, otherwise that copy fails before it is deployed and the message names the key. Parameters not listed keep the values from the iFlow content. A copy usually needs its own sender path: two deployed iFlows cannot share an HTTP address.
 - **No secrets in parameters**: `inco.yaml` is committed. Put addresses, paths and credential **names** there, never passwords or keys.
 - **Wait and timeout**: after each deployment, inco waits until the tenant reports the iFlow as started for this deployment. If the tenant reports an error, its message is printed. `--timeout` is the maximum wait for each deployment (default 5 minutes). A start can take a few minutes; raise it on slow tenants.
 - **Every run redeploys**: the content is sent and deployed even if nothing changed.
@@ -194,7 +216,7 @@ Rules to know:
 - **Deployment rights**: the service key must allow creating, configuring and deploying iFlows, and reading their runtime state and endpoints.
 - **Mock drafts are overwritten**, as with `inco push`: pull before editing a mock in the Web UI.
 - **Live originals are overwritten and redeployed**: with `e2e_live: true`, the real iFlow's draft gets the local content, as with `inco push`, and that content is deployed on the tenant. Use it on a test tenant only, and pull before editing the iFlow in the Web UI.
-- **Live originals use the tenant's configuration**: live tests run with the parameter values configured on the tenant, not with the `parameters.prop` of the sources. Configure them there to point to the partners' test environments. The original and its copy need different sender addresses.
+- **Live originals use the values of the sources**: the content sent to the original includes its `parameters.prop`, so the original runs with the parameter values of the sources, which replace any value configured on the tenant. When those values do not suit the tests (an entry point restricted to client certificates, for example), use a live copy instead. The original and its copies need different sender addresses.
 
 ### Contract file
 

@@ -1,6 +1,9 @@
 package internal
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -93,10 +96,10 @@ artifacts:
     e2e_live: true
 `))
 	require.Equal(t, []Artifact{
-		{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{
+		{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: E2ECopies{{
 			ID: "MyIflow_E2E", Package: "MyPackageE2E",
 			Parameters: map[string]string{"receiver_address": "https://mock.example/flows"},
-		}},
+		}}},
 		{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: PurposeE2E},
 		{ID: "MyLive", Package: "MyPackage", Version: "active", E2ELive: true},
 	}, cfg.Artifacts)
@@ -105,8 +108,13 @@ artifacts:
 
 func TestArtifactValidateE2E(t *testing.T) {
 	copyOf := func(id, pkg string) Artifact {
-		return Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: &E2EDeployment{ID: id, Package: pkg}}
+		return Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: E2ECopies{{ID: id, Package: pkg}}}
 	}
+	withCopies := func(live bool, copies ...E2ECopy) Artifact {
+		return Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2ELive: live, E2E: copies}
+	}
+	mockCopy := E2ECopy{ID: "MyIflow_E2E", Package: "MyPackageE2E"}
+	liveCopy := E2ECopy{ID: "MyIflow_Live", Package: "MyPackageE2E", Suite: SuiteLive}
 	tests := []struct {
 		name     string
 		artifact Artifact
@@ -129,7 +137,22 @@ func TestArtifactValidateE2E(t *testing.T) {
 		{"ValidLive", Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2ELive: true}, true},
 		{"ValidCopyAndLive", func() Artifact { a := copyOf("MyIflow_E2E", "MyPackageE2E"); a.E2ELive = true; return a }(), true},
 		{"PurposeAndLive", Artifact{ID: "MyMock", Package: "MyPackageE2E", Version: "active", Purpose: "e2e", E2ELive: true}, false},
-		{"BaseValidation", Artifact{ID: "MyIflow", Package: "MyPackage", E2E: &E2EDeployment{ID: "x", Package: "y"}}, false},
+		{"BaseValidation", Artifact{ID: "MyIflow", Package: "MyPackage", E2E: E2ECopies{{ID: "x", Package: "y"}}}, false},
+		{"ValidMockAndLiveCopies", withCopies(false, mockCopy, liveCopy), true},
+		{"ValidLiveCopyOnly", withCopies(false, liveCopy), true},
+		{"ValidExplicitMockSuite", withCopies(false, E2ECopy{ID: "MyIflow_E2E", Package: "MyPackageE2E", Suite: SuiteMock}), true},
+		{"ValidMockCopyAndLiveOriginal", withCopies(true, mockCopy), true},
+		{"LiveOriginalAndLiveCopy", withCopies(true, mockCopy, liveCopy), false},
+		{"UnknownCopySuite", withCopies(false, E2ECopy{ID: "MyIflow_E2E", Package: "MyPackageE2E", Suite: "smoke"}), false},
+		{"TwoCopiesInDefaultSuite", withCopies(false, mockCopy, E2ECopy{ID: "MyIflow_E2E2", Package: "MyPackageE2E"}), false},
+		{"TwoLiveCopies", withCopies(false, liveCopy, E2ECopy{ID: "MyIflow_Live2", Package: "MyPackageE2E", Suite: SuiteLive}), false},
+		{"TwoCopiesSameID", withCopies(false, mockCopy, E2ECopy{ID: "MyIflow_E2E", Package: "MyPackageE2E", Suite: SuiteLive}), false},
+		{"EmptyCopyList", Artifact{ID: "MyIflow", Package: "MyPackage", Version: "active", E2E: E2ECopies{}}, false},
+		{"SecondCopySameIDAsOriginal", withCopies(false, mockCopy, E2ECopy{ID: "MyIflow", Package: "MyPackageE2E", Suite: SuiteLive}), false},
+		{"SecondCopySamePackage", withCopies(false, mockCopy, E2ECopy{ID: "MyIflow_Live", Package: "MyPackage", Suite: SuiteLive}), false},
+		{"SecondCopyMissingPackage", withCopies(false, mockCopy, E2ECopy{ID: "MyIflow_Live", Suite: SuiteLive}), false},
+		{"SecondCopyIDDotDot", withCopies(false, mockCopy, E2ECopy{ID: "..", Package: "MyPackageE2E", Suite: SuiteLive}), false},
+		{"PurposeAndLiveCopy", func() Artifact { a := withCopies(false, liveCopy); a.Purpose = "e2e"; return a }(), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,6 +164,69 @@ func TestArtifactValidateE2E(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadConfigE2EForms(t *testing.T) {
+	load := func(e2e string) Artifact {
+		t.Helper()
+		cfg := LoadConfig([]byte("artifacts:\n  - id: MyIflow\n    package: MyPackage\n    version: active\n" + e2e))
+		require.Len(t, cfg.Artifacts, 1)
+		return cfg.Artifacts[0]
+	}
+	t.Run("SingleObjectIsOneMockCopy", func(t *testing.T) {
+		a := load("    e2e:\n      id: MyIflow_E2E\n      package: MyPackageE2E\n")
+		require.Equal(t, E2ECopies{{ID: "MyIflow_E2E", Package: "MyPackageE2E"}}, a.E2E)
+		require.Equal(t, SuiteMock, a.E2E[0].SuiteOrDefault())
+		require.NoError(t, a.ValidateE2E())
+	})
+	t.Run("ListOfCopies", func(t *testing.T) {
+		a := load(`    e2e:
+      - id: MyIflow_E2E
+        package: MyPackageE2E
+        parameters:
+          receiver_address: "https://mock.example/flows"
+      - id: MyIflow_Live
+        package: MyPackageE2E
+        suite: live
+        parameters:
+          sender_path: /live/orders
+`)
+		require.Equal(t, E2ECopies{
+			{ID: "MyIflow_E2E", Package: "MyPackageE2E", Parameters: map[string]string{"receiver_address": "https://mock.example/flows"}},
+			{ID: "MyIflow_Live", Package: "MyPackageE2E", Suite: SuiteLive, Parameters: map[string]string{"sender_path": "/live/orders"}},
+		}, a.E2E)
+		require.Equal(t, SuiteMock, a.E2E[0].SuiteOrDefault())
+		require.Equal(t, SuiteLive, a.E2E[1].SuiteOrDefault())
+		require.NoError(t, a.ValidateE2E())
+	})
+	t.Run("AbsentIsNil", func(t *testing.T) {
+		a := load("")
+		require.Nil(t, a.E2E)
+		require.NoError(t, a.ValidateE2E())
+	})
+	t.Run("EmptyListIsInvalid", func(t *testing.T) {
+		a := load("    e2e: []\n")
+		require.NotNil(t, a.E2E)
+		require.Empty(t, a.E2E)
+		require.ErrorIs(t, a.ValidateE2E(), ErrInvalidArtifact)
+	})
+	t.Run("ScalarIsInvalid", func(t *testing.T) {
+		a := load("    e2e: MyIflow_E2E\n")
+		require.Equal(t, "MyIflow", a.ID)
+		err := a.ValidateE2E()
+		require.ErrorIs(t, err, ErrInvalidArtifact)
+		require.ErrorContains(t, err, "object or a list of objects")
+	})
+	t.Run("ListOfScalarsIsInvalid", func(t *testing.T) {
+		a := load("    e2e:\n      - MyIflow_E2E\n")
+		require.ErrorIs(t, a.ValidateE2E(), ErrInvalidArtifact)
+	})
+	t.Run("OriginalAndLiveCopyMessage", func(t *testing.T) {
+		a := load("    e2e_live: true\n    e2e:\n      - id: MyIflow_Live\n        package: MyPackageE2E\n        suite: live\n")
+		err := a.ValidateE2E()
+		require.ErrorIs(t, err, ErrInvalidArtifact)
+		require.ErrorContains(t, err, "either the original or a copy")
+	})
 }
 
 func TestParseSuites(t *testing.T) {
@@ -156,4 +242,30 @@ func TestParseSuites(t *testing.T) {
 	_, err = ParseSuites("smoke")
 	require.ErrorIs(t, err, ErrUnknownSuite)
 	require.ErrorContains(t, err, "mock, live")
+}
+
+// TestReadmeManifestExample keeps the manifest example of README.md loadable and valid.
+func TestReadmeManifestExample(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
+	require.NoError(t, err)
+	text := string(readme)
+	start := strings.Index(text, "```\ntokenURL:")
+	require.NotEqual(t, -1, start, "manifest example not found in README.md")
+	block := text[start+len("```\n"):]
+	block = block[:strings.Index(block, "```")]
+
+	cfg := LoadConfig([]byte(block))
+	require.Len(t, cfg.Artifacts, 3)
+	for _, a := range cfg.Artifacts {
+		require.NoError(t, a.ValidateE2E(), a.ID)
+	}
+	secured := cfg.Artifacts[1]
+	require.Len(t, secured.E2E, 2)
+	require.Equal(t, SuiteMock, secured.E2E[0].SuiteOrDefault())
+	require.Equal(t, SuiteLive, secured.E2E[1].SuiteOrDefault())
+	var ids []string
+	for _, p := range SelectE2E(cfg.Artifacts, []string{SuiteLive}) {
+		ids = append(ids, p.ID())
+	}
+	require.Equal(t, []string{"<SECURED IFLOW ID>_Live"}, ids)
 }
