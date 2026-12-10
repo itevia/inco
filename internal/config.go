@@ -64,21 +64,57 @@ func ParseSuites(value string) ([]string, error) {
 // Package is the Integration Suite package ID. E2E, Purpose and E2ELive are
 // only used by `inco e2e deploy`.
 type Artifact struct {
-	ID      string         `yaml:"id"`
-	Package string         `yaml:"package"`
-	Version string         `yaml:"version"`
-	E2E     *E2EDeployment `yaml:"e2e"`
-	Purpose string         `yaml:"purpose"`
+	ID      string    `yaml:"id"`
+	Package string    `yaml:"package"`
+	Version string    `yaml:"version"`
+	E2E     E2ECopies `yaml:"e2e"`
+	Purpose string    `yaml:"purpose"`
 	// E2ELive puts the original iFlow itself in the live suite.
 	E2ELive bool `yaml:"e2e_live"`
 }
 
-// E2EDeployment is the test copy of an artifact: deployed as ID in Package,
-// with the externalized Parameters set on it.
-type E2EDeployment struct {
+// E2ECopy is a test copy of an artifact: deployed as ID in Package, in Suite
+// (SuiteMock when empty), with the externalized Parameters set on it.
+type E2ECopy struct {
 	ID         string            `yaml:"id"`
 	Package    string            `yaml:"package"`
+	Suite      string            `yaml:"suite"`
 	Parameters map[string]string `yaml:"parameters"`
+	// malformed marks a copy read from a value that is not an object.
+	malformed bool
+}
+
+// SuiteOrDefault is the suite of the copy, SuiteMock when Suite is empty.
+func (c E2ECopy) SuiteOrDefault() string {
+	if c.Suite == "" {
+		return SuiteMock
+	}
+	return c.Suite
+}
+
+// E2ECopies are the test copies of an artifact. In inco.yaml, e2e is either
+// one copy object or a list of copy objects. A value of another shape is kept
+// as one malformed copy, so that the entry fails validation instead of the
+// whole file failing to load.
+type E2ECopies []E2ECopy
+
+// UnmarshalYAML reads e2e from a list of copy objects or from one copy object.
+func (c *E2ECopies) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var list []E2ECopy
+	if err := unmarshal(&list); err == nil {
+		if list == nil {
+			list = []E2ECopy{}
+		}
+		*c = list
+		return nil
+	}
+	var single E2ECopy
+	if err := unmarshal(&single); err == nil {
+		*c = E2ECopies{single}
+		return nil
+	}
+	*c = E2ECopies{{malformed: true}}
+	return nil
 }
 
 // ValidateE2E applies Validate, then the end-to-end rules on E2E, Purpose and E2ELive.
@@ -98,19 +134,51 @@ func (a Artifact) ValidateE2E() error {
 	if a.Purpose == PurposeE2E {
 		return fmt.Errorf("%w: %s has both purpose %q and an e2e block", ErrInvalidArtifact, a.ID, PurposeE2E)
 	}
-	if a.E2E.ID == "" || a.E2E.Package == "" {
-		return fmt.Errorf("%w: e2e.id and e2e.package are required (e2e.id=%q, e2e.package=%q)", ErrInvalidArtifact, a.E2E.ID, a.E2E.Package)
+	if len(a.E2E) == 0 {
+		return fmt.Errorf("%w: %s has an empty e2e list", ErrInvalidArtifact, a.ID)
 	}
-	for _, field := range []struct{ name, value string }{{"e2e.id", a.E2E.ID}, {"e2e.package", a.E2E.Package}} {
+	ids := map[string]bool{}
+	suites := map[string]bool{}
+	for _, c := range a.E2E {
+		if err := a.validateCopy(c); err != nil {
+			return err
+		}
+		if ids[c.ID] {
+			return fmt.Errorf("%w: %s has two copies with id %q", ErrInvalidArtifact, a.ID, c.ID)
+		}
+		suite := c.SuiteOrDefault()
+		if suites[suite] {
+			return fmt.Errorf("%w: %s has two copies in suite %q, at most one per suite", ErrInvalidArtifact, a.ID, suite)
+		}
+		ids[c.ID], suites[suite] = true, true
+	}
+	if a.E2ELive && suites[SuiteLive] {
+		return fmt.Errorf("%w: %s has both e2e_live and a copy in suite %q, the live suite tests either the original or a copy", ErrInvalidArtifact, a.ID, SuiteLive)
+	}
+	return nil
+}
+
+// validateCopy checks one copy of a against the per-copy rules.
+func (a Artifact) validateCopy(c E2ECopy) error {
+	if c.malformed {
+		return fmt.Errorf("%w: e2e of %s must be an object or a list of objects", ErrInvalidArtifact, a.ID)
+	}
+	if c.ID == "" || c.Package == "" {
+		return fmt.Errorf("%w: e2e.id and e2e.package are required (e2e.id=%q, e2e.package=%q)", ErrInvalidArtifact, c.ID, c.Package)
+	}
+	for _, field := range []struct{ name, value string }{{"e2e.id", c.ID}, {"e2e.package", c.Package}} {
 		if strings.ContainsAny(field.value, `/\`) || strings.Contains(field.value, "..") {
 			return fmt.Errorf("%w: %s %q must not contain '/', '\\' or '..'", ErrInvalidArtifact, field.name, field.value)
 		}
 	}
-	if a.E2E.ID == a.ID {
-		return fmt.Errorf("%w: e2e.id %q is the original's id, the copy would overwrite it", ErrInvalidArtifact, a.E2E.ID)
+	if c.ID == a.ID {
+		return fmt.Errorf("%w: e2e.id %q is the original's id, the copy would overwrite it", ErrInvalidArtifact, c.ID)
 	}
-	if a.E2E.Package == a.Package {
-		return fmt.Errorf("%w: e2e.package %q is the original's package", ErrInvalidArtifact, a.E2E.Package)
+	if c.Package == a.Package {
+		return fmt.Errorf("%w: e2e.package %q is the original's package", ErrInvalidArtifact, c.Package)
+	}
+	if suite := c.SuiteOrDefault(); suite != SuiteMock && suite != SuiteLive {
+		return fmt.Errorf("%w: e2e.suite %q of %s is not supported, only %s", ErrInvalidArtifact, c.Suite, c.ID, strings.Join(Suites, ", "))
 	}
 	return nil
 }

@@ -68,13 +68,14 @@ type E2EKind string
 const (
 	// E2EKindMock deploys a purpose: e2e entry under its own ID (suite mock).
 	E2EKindMock E2EKind = "mock"
-	// E2EKindCopy deploys the copy e2e.id of an entry (suite mock).
+	// E2EKindCopy deploys a copy of an entry (suite of the copy).
 	E2EKindCopy E2EKind = "copy"
 	// E2EKindLive deploys the original of an e2e_live entry under its own ID (suite live).
 	E2EKindLive E2EKind = "live"
 )
 
-// Suite is the end-to-end suite of the deployment kind.
+// Suite is the end-to-end suite of the deployment kind, for a mock or a live
+// original. The suite of a copy is its own: see E2EPlanned.Suite.
 func (k E2EKind) Suite() string {
 	if k == E2EKindLive {
 		return SuiteLive
@@ -82,41 +83,65 @@ func (k E2EKind) Suite() string {
 	return SuiteMock
 }
 
-// E2EPlanned is one deployment `inco e2e deploy` makes from an entry. An
-// entry with both an e2e block and e2e_live gives two of them.
+// E2EPlanned is one deployment `inco e2e deploy` makes from an entry. Copy is
+// the copy deployed for E2EKindCopy, nil otherwise. An entry gives one
+// deployment per copy, plus one for its original with e2e_live.
 type E2EPlanned struct {
 	Artifact Artifact
 	Kind     E2EKind
+	Copy     *E2ECopy
 }
 
-// ID is the ID of the deployed iFlow: e2e.id for a copy, the entry's ID otherwise.
+// ID is the ID of the deployed iFlow: the copy's ID for a copy, the entry's ID otherwise.
 func (d E2EPlanned) ID() string {
-	if d.Kind == E2EKindCopy && d.Artifact.E2E != nil && d.Artifact.E2E.ID != "" {
-		return d.Artifact.E2E.ID
+	if d.Kind == E2EKindCopy && d.Copy != nil && d.Copy.ID != "" {
+		return d.Copy.ID
 	}
 	return d.Artifact.ID
 }
 
+// Suite is the end-to-end suite of the deployment: the copy's suite for a
+// copy, the kind's suite otherwise.
+func (d E2EPlanned) Suite() string {
+	if d.Kind == E2EKindCopy && d.Copy != nil {
+		return d.Copy.SuiteOrDefault()
+	}
+	return d.Kind.Suite()
+}
+
 // SelectE2E returns the deployments `inco e2e deploy` makes for the given
 // suites, in processing order: the entries with a purpose (mocks), then the
-// copies of the entries with an e2e block, then the originals of the entries
-// with e2e_live, each group in declaration order. Other entries are left out.
+// mock copies, then the live group, each group in declaration order. In the
+// live group an entry contributes its live copies, or else its original when
+// it has e2e_live. Other entries are left out. Invalid entries are planned as
+// declared: each of their deployments then fails validation.
 func SelectE2E(artifacts []Artifact, suites []string) []E2EPlanned {
 	var mocks, copies, lives []E2EPlanned
 	for _, a := range artifacts {
-		switch {
-		case a.Purpose != "":
+		if a.Purpose != "" {
 			mocks = append(mocks, E2EPlanned{Artifact: a, Kind: E2EKindMock})
-		case a.E2E != nil:
-			copies = append(copies, E2EPlanned{Artifact: a, Kind: E2EKindCopy})
+			if a.E2ELive {
+				lives = append(lives, E2EPlanned{Artifact: a, Kind: E2EKindLive})
+			}
+			continue
 		}
-		if a.E2ELive {
+		hasLiveCopy := false
+		for i := range a.E2E {
+			planned := E2EPlanned{Artifact: a, Kind: E2EKindCopy, Copy: &a.E2E[i]}
+			if planned.Suite() == SuiteLive {
+				hasLiveCopy = true
+				lives = append(lives, planned)
+			} else {
+				copies = append(copies, planned)
+			}
+		}
+		if a.E2ELive && !hasLiveCopy {
 			lives = append(lives, E2EPlanned{Artifact: a, Kind: E2EKindLive})
 		}
 	}
 	var selected []E2EPlanned
 	for _, d := range append(append(mocks, copies...), lives...) {
-		if containsSuite(suites, d.Kind.Suite()) {
+		if containsSuite(suites, d.Suite()) {
 			selected = append(selected, d)
 		}
 	}
@@ -163,7 +188,7 @@ func DeployE2E(client IE2EDeployer, rootDir string, artifacts []Artifact, suites
 		var err error
 		switch planned.Kind {
 		case E2EKindCopy:
-			deployed, err = deployE2ECopy(client, rootDir, planned.Artifact, timeout)
+			deployed, err = deployE2ECopy(client, rootDir, planned.Artifact, planned.Copy, timeout)
 		default:
 			deployed, err = deployE2EOriginal(client, rootDir, planned.Artifact, planned.Kind.Suite(), timeout)
 		}
@@ -270,14 +295,17 @@ func deployE2EOriginal(client IE2EDeployer, rootDir string, artifact Artifact, s
 	}, nil
 }
 
-// deployE2ECopy creates or updates the copy e2e.id from the local folder of
-// the original, sets its parameters, then deploys it. The original iFlow on
-// the tenant is never read or changed.
-func deployE2ECopy(client IE2EDeployer, rootDir string, artifact Artifact, timeout time.Duration) (E2EDeployed, error) {
+// deployE2ECopy creates or updates the copy c of artifact from the local
+// folder of the original, sets the copy's parameters, then deploys it, in the
+// copy's suite. The original iFlow on the tenant is never read or changed.
+func deployE2ECopy(client IE2EDeployer, rootDir string, artifact Artifact, c *E2ECopy, timeout time.Duration) (E2EDeployed, error) {
 	if err := artifact.ValidateE2E(); err != nil {
 		return E2EDeployed{}, err
 	}
-	copyID, copyPackage := artifact.E2E.ID, artifact.E2E.Package
+	if c == nil {
+		return E2EDeployed{}, fmt.Errorf("%w: no copy to deploy for %s", ErrInvalidArtifact, artifact.ID)
+	}
+	copyID, copyPackage := c.ID, c.Package
 	dir := ArtifactDir(rootDir, artifact)
 	content, err := zipCopy(dir, copyID)
 	if err != nil {
@@ -301,7 +329,7 @@ func deployE2ECopy(client IE2EDeployer, rootDir string, artifact Artifact, timeo
 		return E2EDeployed{}, fmt.Errorf("create: %w", err)
 	}
 
-	if err := setParameters(client, copyID, artifact.E2E.Parameters); err != nil {
+	if err := setParameters(client, copyID, c.Parameters); err != nil {
 		return E2EDeployed{}, err
 	}
 	endpoints, err := deployAndWait(client, copyID, timeout)
@@ -311,7 +339,7 @@ func deployE2ECopy(client IE2EDeployer, rootDir string, artifact Artifact, timeo
 	return E2EDeployed{
 		ID:          copyID,
 		Package:     copyPackage,
-		Suite:       SuiteMock,
+		Suite:       c.SuiteOrDefault(),
 		Source:      E2ESource{ID: artifact.ID, Package: artifact.Package},
 		Fingerprint: fingerprint,
 		Endpoints:   endpoints,

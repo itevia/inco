@@ -48,7 +48,7 @@ func main() {
 				Commands: []*cli.Command{
 					{
 						Name:  "deploy",
-						Usage: "deploy the purpose: e2e iFlows, then the e2e copies (suite mock), then the e2e_live originals (suite live), and update " + internal.E2EContractPath,
+						Usage: "deploy the purpose: e2e iFlows and the mock copies (suite mock), then the live copies and the e2e_live originals (suite live), and update " + internal.E2EContractPath,
 						Flags: []cli.Flag{
 							&cli.StringFlag{
 								Name:  "suite",
