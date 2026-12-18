@@ -1,4 +1,4 @@
-module github.com/najeal/gvy
+module github.com/itevia/inco
 
 go 1.25.5
 
