@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"time"
@@ -120,4 +123,89 @@ func runE2EDeploy(suite string, deployTimeout time.Duration) error {
 	}
 	fmt.Println("End-to-end deployment completed !")
 	return nil
+}
+
+// loadInventoryConfig resolves the tenant settings of the inventory commands.
+// Unlike loadConfigWithEnv, a missing inco.yaml is not an error: the URLs then
+// come from the CPI_* variables. A URL still empty is an error.
+func loadInventoryConfig() (config internal.Config, clientID, clientSecret string, err error) {
+	cfgBytes, err := os.ReadFile(configPath)
+	switch {
+	case err == nil:
+		config = internal.LoadConfig(cfgBytes)
+	case !errors.Is(err, fs.ErrNotExist):
+		return internal.Config{}, "", "", err
+	}
+	if config.IntegrationSuiteTokenURL == "" {
+		config.IntegrationSuiteTokenURL = os.Getenv(ENV_CPI_TOKEN_URL)
+	}
+	if config.IntegrationSuiteAPIURL == "" {
+		config.IntegrationSuiteAPIURL = os.Getenv(ENV_CPI_API_URL)
+	}
+	if config.IntegrationSuiteTokenURL == "" {
+		return internal.Config{}, "", "", fmt.Errorf("no token URL: set %s or tokenURL in %s", ENV_CPI_TOKEN_URL, configPath)
+	}
+	if config.IntegrationSuiteAPIURL == "" {
+		return internal.Config{}, "", "", fmt.Errorf("no API URL: set %s or url in %s", ENV_CPI_API_URL, configPath)
+	}
+	return config, os.Getenv(ENV_CPI_USER), os.Getenv(ENV_CPI_PASSWORD), nil
+}
+
+func newInventoryClient() (*internal.BTPClient, error) {
+	config, clientID, clientSecret, err := loadInventoryConfig()
+	if err != nil {
+		return nil, err
+	}
+	return internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret), nil
+}
+
+// runPackagesList prints the packages of the tenant. The output is rendered
+// in memory and written to stdout only when everything succeeded.
+func runPackagesList(asJSON bool) error {
+	client, err := newInventoryClient()
+	if err != nil {
+		return err
+	}
+	packages, err := internal.ListInventoryPackages(client)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderPackages(packages, &out, asJSON); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
+// runArtifactsList prints the artifacts of the selected packages and types.
+// The flags are checked before any configuration is read or request is sent.
+func runArtifactsList(packages, types []string, asJSON bool) error {
+	kinds, err := internal.ParseArtifactTypes(types)
+	if err != nil {
+		return err
+	}
+	packageIDs := internal.ParsePackageIDs(packages)
+	client, err := newInventoryClient()
+	if err != nil {
+		return err
+	}
+	artifacts, err := internal.ListInventoryArtifacts(client, packageIDs, kinds)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderArtifacts(artifacts, &out, asJSON); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
+func artifactTypeNames() []string {
+	names := []string{}
+	for _, kind := range internal.ArtifactTypes() {
+		names = append(names, string(kind))
+	}
+	return names
 }

@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -585,4 +587,211 @@ func deepestParameters(node runtimeMessage, depth int) (int, []string) {
 		}
 	}
 	return bestDepth, best
+}
+
+// getAll reads an OData v2 collection: it requires 200, decodes d.results and
+// follows d.__next until it is absent. A relative __next is resolved against
+// the URL of the page that returned it. On an unexpected status, the status is
+// returned with the error.
+func (c *BTPClient) getAll(collectionURL string) ([]json.RawMessage, int, error) {
+	var all []json.RawMessage
+	visited := map[string]bool{}
+	next := collectionURL
+	for next != "" {
+		if visited[next] {
+			return nil, 0, fmt.Errorf("pagination loops on %s", next)
+		}
+		visited[next] = true
+		status, body, err := c.send(false, http.MethodGet, next, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		if status != http.StatusOK {
+			return nil, status, unexpectedStatus(status, body)
+		}
+		var page struct {
+			D struct {
+				Results []json.RawMessage `json:"results"`
+				Next    string            `json:"__next"`
+			} `json:"d"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, status, fmt.Errorf("reading %s: %w", next, err)
+		}
+		all = append(all, page.D.Results...)
+		if page.D.Next == "" {
+			break
+		}
+		base, err := url.Parse(next)
+		if err != nil {
+			return nil, status, err
+		}
+		ref, err := url.Parse(page.D.Next)
+		if err != nil {
+			return nil, status, fmt.Errorf("reading next page link %q: %w", page.D.Next, err)
+		}
+		next = base.ResolveReference(ref).String()
+	}
+	return all, http.StatusOK, nil
+}
+
+const (
+	packagesURL         = "%s/api/v1/IntegrationPackages"
+	packageArtifactsURL = "%s/api/v1/IntegrationPackages('%s')/%s"
+)
+
+var (
+	ErrPackageNotFound     = errors.New("package not found")
+	ErrUnknownArtifactType = errors.New("unknown artifact type")
+)
+
+// ArtifactType is a kind of designtime artifact that a package holds.
+type ArtifactType string
+
+const (
+	ArtifactTypeIflow            ArtifactType = "iflow"
+	ArtifactTypeValueMapping     ArtifactType = "value-mapping"
+	ArtifactTypeMessageMapping   ArtifactType = "message-mapping"
+	ArtifactTypeScriptCollection ArtifactType = "script-collection"
+)
+
+// artifactTypes is the single list of supported types, in sort order, with
+// the OData collection that lists them under a package.
+var artifactTypes = []struct {
+	kind       ArtifactType
+	collection string
+}{
+	{ArtifactTypeIflow, "IntegrationDesigntimeArtifacts"},
+	{ArtifactTypeValueMapping, "ValueMappingDesigntimeArtifacts"},
+	{ArtifactTypeMessageMapping, "MessageMappingDesigntimeArtifacts"},
+	{ArtifactTypeScriptCollection, "ScriptCollectionDesigntimeArtifacts"},
+}
+
+// ArtifactTypes returns the supported artifact types, in sort order.
+func ArtifactTypes() []ArtifactType {
+	kinds := make([]ArtifactType, 0, len(artifactTypes))
+	for _, t := range artifactTypes {
+		kinds = append(kinds, t.kind)
+	}
+	return kinds
+}
+
+// rank is the position of the type in the sort order, -1 when unsupported.
+func (t ArtifactType) rank() int {
+	for i, known := range artifactTypes {
+		if known.kind == t {
+			return i
+		}
+	}
+	return -1
+}
+
+// Package is an integration package of the tenant. Modified is zero when the
+// tenant gives no date.
+type Package struct {
+	ID       string
+	Name     string
+	Version  string
+	Modified time.Time
+}
+
+// PackageArtifact is a designtime artifact held by a package.
+type PackageArtifact struct {
+	PackageID string
+	Type      ArtifactType
+	ID        string
+	Name      string
+	Version   string
+}
+
+// ListPackages returns every integration package of the tenant.
+func (c *BTPClient) ListPackages() ([]Package, error) {
+	results, _, err := c.getAll(fmt.Sprintf(packagesURL, c.apiURL))
+	if err != nil {
+		return nil, fmt.Errorf("listing packages: %w", err)
+	}
+	packages := make([]Package, 0, len(results))
+	for _, raw := range results {
+		var item struct {
+			ID           string          `json:"Id"`
+			Name         string          `json:"Name"`
+			Version      string          `json:"Version"`
+			ModifiedDate json.RawMessage `json:"ModifiedDate"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("reading packages: %w", err)
+		}
+		modified, err := parseODataDate(item.ModifiedDate)
+		if err != nil {
+			return nil, fmt.Errorf("reading modification date of package %s: %w", item.ID, err)
+		}
+		packages = append(packages, Package{ID: item.ID, Name: item.Name, Version: item.Version, Modified: modified})
+	}
+	return packages, nil
+}
+
+// ListPackageArtifacts returns the artifacts of type kind held by packageID.
+// An unknown package returns an error wrapping ErrPackageNotFound.
+func (c *BTPClient) ListPackageArtifacts(packageID string, kind ArtifactType) ([]PackageArtifact, error) {
+	rank := kind.rank()
+	if rank < 0 {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownArtifactType, kind)
+	}
+	key := url.PathEscape(strings.ReplaceAll(packageID, "'", "''"))
+	results, status, err := c.getAll(fmt.Sprintf(packageArtifactsURL, c.apiURL, key, artifactTypes[rank].collection))
+	if status == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %s", ErrPackageNotFound, packageID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	artifacts := make([]PackageArtifact, 0, len(results))
+	for _, raw := range results {
+		var item struct {
+			ID      string `json:"Id"`
+			Name    string `json:"Name"`
+			Version string `json:"Version"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, PackageArtifact{PackageID: packageID, Type: kind, ID: item.ID, Name: item.Name, Version: item.Version})
+	}
+	return artifacts, nil
+}
+
+// parseODataDate reads an OData v2 date: epoch milliseconds as a number or a
+// string, /Date(ms)/ with an optional offset, or RFC 3339. Null and empty
+// values are the zero time. The result is in UTC.
+func parseODataDate(raw json.RawMessage) (time.Time, error) {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return time.Time{}, nil
+	}
+	if strings.HasPrefix(text, `"`) {
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if text == "" {
+		return time.Time{}, nil
+	}
+	millis := text
+	if strings.HasPrefix(text, "/Date(") && strings.HasSuffix(text, ")/") {
+		millis = strings.TrimSuffix(strings.TrimPrefix(text, "/Date("), ")/")
+		// An offset (+0000) may follow the milliseconds, which are already UTC.
+		// The search starts after the first character to keep a leading minus.
+		if len(millis) > 1 {
+			if i := strings.IndexAny(millis[1:], "+-"); i >= 0 {
+				millis = millis[:i+1]
+			}
+		}
+	}
+	if ms, err := strconv.ParseInt(millis, 10, 64); err == nil {
+		return time.UnixMilli(ms).UTC(), nil
+	}
+	if t, err := time.Parse(time.RFC3339, text); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("unreadable date %q", text)
 }
