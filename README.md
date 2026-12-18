@@ -17,7 +17,7 @@ Then verify installation<br/>
 
 ## Install inco
 
-```go install https://github.com/itevia/inco/cmd/inco@latest```
+```go install github.com/itevia/inco/cmd/inco@latest```
 
 or
 

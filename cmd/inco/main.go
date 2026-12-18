@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/najeal/gvy/internal"
+	"github.com/itevia/inco/internal"
 	"github.com/urfave/cli/v3"
 )
 

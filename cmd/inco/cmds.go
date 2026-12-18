@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/najeal/gvy/internal"
+	"github.com/itevia/inco/internal"
 )
 
 const (
