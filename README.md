@@ -151,6 +151,34 @@ artifacts:
     purpose: e2e
 ```
 
+## List packages and artifacts
+
+```inco packages list [--json]```
+
+```inco artifacts list [--packages <id>]... [--type <type>]... [--json]```
+
+These commands take an inventory of the tenant. They only read from it: nothing is created, changed or deployed.
+
+- `inco packages list` lists the integration packages, with the columns `ID`, `NAME`, `VERSION` and `MODIFIED` (UTC date).
+- `inco artifacts list` lists the designtime artifacts of the packages, with the columns `PACKAGE`, `TYPE`, `ID`, `NAME` and `VERSION`.
+  - `--packages` lists only these packages. The flag can be repeated (`--packages A --packages B`) or take comma-separated IDs (`--packages A,B`). Without it, every package of the tenant is listed.
+  - `--type` lists only these types: `iflow`, `value-mapping`, `message-mapping`, `script-collection`. Like `--packages`, it can be repeated or take comma-separated values. Without it, every type is listed. Restricting the types also reduces the number of requests to the tenant: one request per package and per type.
+
+Unlike the other commands, these two do not need an `inco.yaml`. They read `url` and `tokenURL` from it when it exists, and otherwise `CPI_API_URL` and `CPI_TOKEN_URL`. The credentials always come from `CPI_CLIENT_ID` and `CPI_CLIENT_SECRET`.
+
+The output is sorted (packages by ID, artifacts by package, type, then ID), so two runs on an unchanged tenant print the same output. Only the result goes to stdout. If any request fails, for example on an unknown package or a type the credentials cannot read, the command prints nothing on stdout and exits with an error that names the package and the type.
+
+`--json` prints a JSON array instead of the table, for scripts:
+
+```bash
+inco artifacts list --packages ItePayments --type iflow --json
+# [{"packageId":"ItePayments","type":"iflow","id":"Payment_Inbound","name":"Payment Inbound","version":"1.0.7"}]
+
+inco artifacts list --json | jq 'group_by(.type) | map({type: .[0].type, count: length})'
+```
+
+Package objects have the keys `id`, `name`, `version` and `modified` (RFC 3339 UTC timestamp, empty when unknown).
+
 ## Pull artifacts
 
 ```inco pull```

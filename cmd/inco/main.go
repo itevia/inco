@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/itevia/inco/internal"
@@ -62,6 +63,52 @@ func main() {
 						},
 						Action: func(_ context.Context, cmd *cli.Command) error {
 							return runE2EDeploy(cmd.String("suite"), cmd.Duration("timeout"))
+						},
+					},
+				},
+			},
+			{
+				Name:  "packages",
+				Usage: "integration packages of the tenant",
+				Commands: []*cli.Command{
+					{
+						Name:  "list",
+						Usage: "list the integration packages of the tenant",
+						Flags: []cli.Flag{
+							&cli.BoolFlag{
+								Name:  "json",
+								Usage: "print a JSON array instead of a table",
+							},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							return runPackagesList(cmd.Bool("json"))
+						},
+					},
+				},
+			},
+			{
+				Name:  "artifacts",
+				Usage: "designtime artifacts of the tenant",
+				Commands: []*cli.Command{
+					{
+						Name:  "list",
+						Usage: "list the designtime artifacts of the tenant packages",
+						Flags: []cli.Flag{
+							&cli.StringSliceFlag{
+								Name:  "packages",
+								Usage: "list only these package IDs, repeatable or comma-separated (default: every package)",
+							},
+							&cli.StringSliceFlag{
+								Name:  "type",
+								Usage: "list only these types, repeatable or comma-separated: " + strings.Join(artifactTypeNames(), ", ") + " (default: every type)",
+							},
+							&cli.BoolFlag{
+								Name:  "json",
+								Usage: "print a JSON array instead of a table",
+							},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							return runArtifactsList(cmd.StringSlice("packages"), cmd.StringSlice("type"), cmd.Bool("json"))
 						},
 					},
 				},
