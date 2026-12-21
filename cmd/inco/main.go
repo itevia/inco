@@ -12,6 +12,12 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+// Exit codes of `inco artifacts status`, as diff and grep.
+const (
+	statusExitDifferent = 1
+	statusExitError     = 2
+)
+
 func main() {
 	cmd := &cli.Command{
 		Commands: []*cli.Command{
@@ -109,6 +115,37 @@ func main() {
 						},
 						Action: func(_ context.Context, cmd *cli.Command) error {
 							return runArtifactsList(cmd.StringSlice("packages"), cmd.StringSlice("type"), cmd.Bool("json"))
+						},
+					},
+					{
+						Name:      "status",
+						Usage:     "compare the local content of an iFlow with the tenant; exits with 0 if identical, 1 if different, 2 on error",
+						ArgsUsage: "<id>",
+						Flags: []cli.Flag{
+							&cli.StringFlag{
+								Name:  "path",
+								Usage: "local folder of the iFlow (default: packages/<package>/<id>/ of the inco.yaml entry)",
+							},
+							&cli.StringFlag{
+								Name:  "version",
+								Usage: "tenant version to compare with: active or x.x.x (default: version of the inco.yaml entry, otherwise active)",
+							},
+						},
+						OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+							return cli.Exit(err, statusExitError)
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return cli.Exit("inco artifacts status takes exactly one artifact ID", statusExitError)
+							}
+							identical, err := runArtifactsStatus(cmd.Args().First(), cmd.String("path"), cmd.String("version"))
+							if err != nil {
+								return cli.Exit(err, statusExitError)
+							}
+							if !identical {
+								return cli.Exit("", statusExitDifferent)
+							}
+							return nil
 						},
 					},
 				},

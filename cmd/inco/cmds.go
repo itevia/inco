@@ -202,6 +202,30 @@ func runArtifactsList(packages, types []string, asJSON bool) error {
 	return err
 }
 
+// runArtifactsStatus compares the local content of the iFlow id with the tenant
+// and prints the result. It reports whether both contents are identical.
+func runArtifactsStatus(id, path, version string) (identical bool, err error) {
+	config, clientID, clientSecret, err := loadInventoryConfig()
+	if err != nil {
+		return false, err
+	}
+	target, err := internal.ResolveStatusTarget(config.Artifacts, ".", id, path, version)
+	if err != nil {
+		return false, err
+	}
+	client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	status, err := internal.CompareArtifact(client, target)
+	if err != nil {
+		return false, err
+	}
+	var out bytes.Buffer
+	internal.RenderStatus(status, &out)
+	if _, err := os.Stdout.Write(out.Bytes()); err != nil {
+		return false, err
+	}
+	return status.Identical(), nil
+}
+
 func artifactTypeNames() []string {
 	names := []string{}
 	for _, kind := range internal.ArtifactTypes() {

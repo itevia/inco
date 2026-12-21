@@ -164,7 +164,7 @@ These commands take an inventory of the tenant. They only read from it: nothing 
   - `--packages` lists only these packages. The flag can be repeated (`--packages A --packages B`) or take comma-separated IDs (`--packages A,B`). Without it, every package of the tenant is listed.
   - `--type` lists only these types: `iflow`, `value-mapping`, `message-mapping`, `script-collection`. Like `--packages`, it can be repeated or take comma-separated values. Without it, every type is listed. Restricting the types also reduces the number of requests to the tenant: one request per package and per type.
 
-Unlike the other commands, these two do not need an `inco.yaml`. They read `url` and `tokenURL` from it when it exists, and otherwise `CPI_API_URL` and `CPI_TOKEN_URL`. The credentials always come from `CPI_CLIENT_ID` and `CPI_CLIENT_SECRET`.
+These two commands do not need an `inco.yaml`. They read `url` and `tokenURL` from it when it exists, and otherwise `CPI_API_URL` and `CPI_TOKEN_URL`. The credentials always come from `CPI_CLIENT_ID` and `CPI_CLIENT_SECRET`.
 
 The output is sorted (packages by ID, artifacts by package, type, then ID), so two runs on an unchanged tenant print the same output. Only the result goes to stdout. If any request fails, for example on an unknown package or a type the credentials cannot read, the command prints nothing on stdout and exits with an error that names the package and the type.
 
@@ -178,6 +178,45 @@ inco artifacts list --json | jq 'group_by(.type) | map({type: .[0].type, count: 
 ```
 
 Package objects have the keys `id`, `name`, `version` and `modified` (RFC 3339 UTC timestamp, empty when unknown).
+
+## Compare an artifact with the tenant
+
+```inco artifacts status <id> [--path <folder>] [--version active|x.x.x]```
+
+This command tells whether the local content of an iFlow is the same as its content on the tenant. It is read-only: it changes neither the local folder nor the tenant.
+
+- When `inco.yaml` declares the artifact, its ID is enough: the local folder is `packages/<package>/<id>/` and the version is the one of the entry.
+- Otherwise, `--path` gives the local folder, and the version is `active` by default.
+- `--path` and `--version` always take precedence over `inco.yaml`.
+
+```
+$ inco artifacts status Payment_Inbound
+DIFFERENT Payment_Inbound (active) packages/ItePayments/Payment_Inbound
+  local   <sha256>
+  remote  <sha256>
+  modified     src/main/resources/script/a.groovy
+  local only   src/main/resources/script/b.groovy
+  remote only  src/main/resources/script/c.groovy
+```
+
+The two SHA-256 are computed like the `fingerprint` of the [contract file](#contract-file), with one exception: the timestamp comment (`#Fri Dec 18 17:19:48 UTC 2026`) of `metainfo.prop` and `parameters.prop` is ignored, because the tenant regenerates it. The values can therefore differ from those of the contract file. Everything else is compared strictly: a stray file in the local folder or line endings converted by git count as differences, since `inco push` would send them too.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | identical |
+| 1 | different |
+| 2 | error: incorrect usage, missing configuration or folder, failed request... |
+
+For example, in a CI job, to warn about a difference but stop on an error:
+
+```bash
+code=0
+inco artifacts status Payment_Inbound || code=$?
+if [ "$code" -eq 1 ]; then echo "Payment_Inbound differs from the tenant"; fi
+if [ "$code" -gt 1 ]; then exit "$code"; fi
+```
+
+The tenant settings are read as for `inco artifacts list`: `inco.yaml` is optional.
 
 ## Pull artifacts
 

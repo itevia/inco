@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -465,12 +467,21 @@ func writeContract(path string, contract E2EContract, announce bool) error {
 	return nil
 }
 
-// fingerprintDir returns the lowercase hex SHA-256 of the listing of the
-// regular files under dir: one "<sha256 of content>  <relative path>\n" line
-// per file, in lexical order of the '/'-separated relative path. It is the
-// output of `find . -type f | sort | xargs sha256sum`, with paths without "./".
+// fingerprintDir returns the fingerprint of the regular files under dir. It is
+// the SHA-256 of the output of `find . -type f | sort | xargs sha256sum`, with
+// paths without "./".
 func fingerprintDir(dir string) (string, error) {
-	var paths []string
+	hashes, err := hashFiles(dir)
+	if err != nil {
+		return "", err
+	}
+	return fingerprintFiles(hashes), nil
+}
+
+// hashFiles returns the lowercase hex SHA-256 of the content of each regular
+// file under dir, by '/'-separated path relative to dir.
+func hashFiles(dir string) (map[string]string, error) {
+	hashes := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -482,23 +493,28 @@ func fingerprintDir(dir string) (string, error) {
 		if err != nil {
 			return err
 		}
-		paths = append(paths, filepath.ToSlash(rel))
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return err
+		}
+		hashes[filepath.ToSlash(rel)] = sum
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("fingerprint of %s: %w", dir, err)
+		return nil, fmt.Errorf("fingerprint of %s: %w", dir, err)
 	}
-	sort.Strings(paths)
+	return hashes, nil
+}
 
+// fingerprintFiles returns the lowercase hex SHA-256 of the listing of hashes:
+// one "<sha256 of content>  <relative path>\n" line per file, in lexical order
+// of the path.
+func fingerprintFiles(hashes map[string]string) string {
 	listing := sha256.New()
-	for _, rel := range paths {
-		sum, err := fileSHA256(filepath.Join(dir, filepath.FromSlash(rel)))
-		if err != nil {
-			return "", fmt.Errorf("fingerprint of %s: %w", dir, err)
-		}
-		fmt.Fprintf(listing, "%s  %s\n", sum, rel)
+	for _, rel := range slices.Sorted(maps.Keys(hashes)) {
+		fmt.Fprintf(listing, "%s  %s\n", hashes[rel], rel)
 	}
-	return hex.EncodeToString(listing.Sum(nil)), nil
+	return hex.EncodeToString(listing.Sum(nil))
 }
 
 func fileSHA256(path string) (string, error) {
