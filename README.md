@@ -218,6 +218,33 @@ if [ "$code" -gt 1 ]; then exit "$code"; fi
 
 The tenant settings are read as for `inco artifacts list`: `inco.yaml` is optional.
 
+## Show the differences with the tenant
+
+```inco artifacts diff <id> [--path <folder>] [--version active|x.x.x]```
+
+This command shows the lines that differ between the tenant and the local content of an iFlow, so what `inco push` would change. `inco artifacts status` only names the files. Both commands take the same arguments, find the same differences and use the same exit codes: 0 identical, 1 different, 2 error. Like `status`, `diff` is read-only.
+
+```
+$ inco artifacts diff Payment_Inbound
+DIFFERENT Payment_Inbound (active) packages/ItePayments/Payment_Inbound
+modified     src/main/resources/script/a.groovy
+--- tenant/src/main/resources/script/a.groovy
++++ local/src/main/resources/script/a.groovy
+@@ -1,3 +1,3 @@
+ def total = 0
+-def currency = "USD"
++def currency = "EUR"
+ return total
+```
+
+- Lines starting with `-` are on the tenant, lines starting with `+` are in the local folder.
+- Nothing is printed when the contents are identical.
+- Binary files are reported with `Binary files differ`, without their content.
+- In `metainfo.prop` and `parameters.prop`, the ignored timestamp line is not counted in the line numbers.
+- The output is colored in a terminal. Set `NO_COLOR=1` to disable colors.
+
+> **Warning**: the values of `parameters.prop` are printed in clear, including in CI logs. Use `inco artifacts status` in CI if they are sensitive.
+
 ## Pull artifacts
 
 ```inco pull```

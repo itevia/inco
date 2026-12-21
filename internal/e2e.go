@@ -481,7 +481,25 @@ func fingerprintDir(dir string) (string, error) {
 // hashFiles returns the lowercase hex SHA-256 of the content of each regular
 // file under dir, by '/'-separated path relative to dir.
 func hashFiles(dir string) (map[string]string, error) {
-	hashes := map[string]string{}
+	files, err := regularFiles(dir)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint of %s: %w", dir, err)
+	}
+	hashes := make(map[string]string, len(files))
+	for _, rel := range files {
+		sum, err := fileSHA256(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, fmt.Errorf("fingerprint of %s: %w", dir, err)
+		}
+		hashes[rel] = sum
+	}
+	return hashes, nil
+}
+
+// regularFiles returns the '/'-separated paths, relative to dir, of the regular
+// files under dir.
+func regularFiles(dir string) ([]string, error) {
+	var files []string
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -493,17 +511,10 @@ func hashFiles(dir string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		sum, err := fileSHA256(path)
-		if err != nil {
-			return err
-		}
-		hashes[filepath.ToSlash(rel)] = sum
+		files = append(files, filepath.ToSlash(rel))
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("fingerprint of %s: %w", dir, err)
-	}
-	return hashes, nil
+	return files, err
 }
 
 // fingerprintFiles returns the lowercase hex SHA-256 of the listing of hashes:
