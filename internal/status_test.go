@@ -56,6 +56,27 @@ func TestResolveStatusTarget(t *testing.T) {
 	}
 }
 
+func compareArtifact(client IArtifactDownloader, target StatusTarget) (ArtifactStatus, error) {
+	contents, err := LoadArtifact(client, target)
+	if err != nil {
+		return ArtifactStatus{}, err
+	}
+	return contents.Status(), nil
+}
+
+func TestDownloadContentSharesToken(t *testing.T) {
+	// A second token request would fail: downloadContent must not send any.
+	client := &downloaderMock{requestTokenError: errors.New("token requested"), contents: map[string][]byte{
+		"A": buildZip(t, map[string]string{"a.txt": "a"}),
+		"B": buildZip(t, map[string]string{"b.txt": "b"}),
+	}}
+	for id, expected := range map[string]map[string][]byte{"A": {"a.txt": []byte("a")}, "B": {"b.txt": []byte("b")}} {
+		contents, err := downloadContent(client, StatusTarget{ID: id, Version: "active"})
+		require.NoError(t, err)
+		require.Equal(t, expected, contents)
+	}
+}
+
 func TestCompareArtifact(t *testing.T) {
 	files := map[string]string{
 		"META-INF/MANIFEST.MF":               "Manifest-Version: 1.0\n",
@@ -71,7 +92,7 @@ func TestCompareArtifact(t *testing.T) {
 	t.Run("identical", func(t *testing.T) {
 		// buildZip writes the entries in the random order of the map.
 		target, client := setup(t, buildZip(t, files))
-		status, err := CompareArtifact(client, target)
+		status, err := compareArtifact(client, target)
 		require.NoError(t, err)
 		require.True(t, status.Identical())
 		expected, err := fingerprintDir(target.Dir)
@@ -87,7 +108,7 @@ func TestCompareArtifact(t *testing.T) {
 		}))
 		before, err := hashFiles(target.Dir)
 		require.NoError(t, err)
-		status, err := CompareArtifact(client, target)
+		status, err := compareArtifact(client, target)
 		require.NoError(t, err)
 		require.False(t, status.Identical())
 		require.Equal(t, []string{"META-INF/MANIFEST.MF"}, status.Modified)
@@ -118,7 +139,7 @@ func TestCompareArtifact(t *testing.T) {
 				require.NoError(t, os.RemoveAll(target.Dir))
 				writeFiles(t, target.Dir, map[string]string{tc.file: tc.local})
 				client.contents["MyIflow"] = buildZip(t, map[string]string{tc.file: tc.remote})
-				status, err := CompareArtifact(client, target)
+				status, err := compareArtifact(client, target)
 				require.NoError(t, err)
 				require.Equal(t, tc.identical, status.Identical())
 				if tc.identical {
@@ -135,7 +156,7 @@ func TestCompareArtifact(t *testing.T) {
 		link := filepath.Join(t.TempDir(), "link")
 		require.NoError(t, os.Symlink(target.Dir, link))
 		target.Dir = link
-		status, err := CompareArtifact(client, target)
+		status, err := compareArtifact(client, target)
 		require.NoError(t, err)
 		require.True(t, status.Identical())
 	})
@@ -146,19 +167,19 @@ func TestCompareArtifact(t *testing.T) {
 		dir := target.Dir
 
 		target.Dir = filepath.Join(dir, "missing")
-		_, err := CompareArtifact(client, target)
+		_, err := compareArtifact(client, target)
 		require.ErrorIs(t, err, os.ErrNotExist)
 		require.ErrorContains(t, err, target.Dir)
 
 		target.Dir = filepath.Join(dir, "META-INF", "MANIFEST.MF")
-		_, err = CompareArtifact(client, target)
+		_, err = compareArtifact(client, target)
 		require.ErrorContains(t, err, "not a directory")
 	})
 
 	t.Run("token failure", func(t *testing.T) {
 		target, client := setup(t, nil)
 		client.requestTokenError = ErrUnexpectedStatusCode
-		_, err := CompareArtifact(client, target)
+		_, err := compareArtifact(client, target)
 		require.ErrorIs(t, err, ErrUnexpectedStatusCode)
 		require.Empty(t, client.downloaded)
 	})
@@ -166,20 +187,20 @@ func TestCompareArtifact(t *testing.T) {
 	t.Run("download failure", func(t *testing.T) {
 		target, client := setup(t, nil)
 		client.errors = map[string]error{"MyIflow": ErrUnexpectedStatusCode}
-		_, err := CompareArtifact(client, target)
+		_, err := compareArtifact(client, target)
 		require.ErrorIs(t, err, ErrUnexpectedStatusCode)
 		require.ErrorContains(t, err, "MyIflow")
 	})
 
 	t.Run("invalid archive", func(t *testing.T) {
 		target, client := setup(t, []byte("not a zip"))
-		_, err := CompareArtifact(client, target)
+		_, err := compareArtifact(client, target)
 		require.ErrorContains(t, err, "invalid archive")
 	})
 
 	t.Run("unsafe archive", func(t *testing.T) {
 		target, client := setup(t, buildZip(t, map[string]string{"../evil.sh": "x"}))
-		_, err := CompareArtifact(client, target)
+		_, err := compareArtifact(client, target)
 		require.ErrorIs(t, err, ErrUnsafeArchiveEntry)
 	})
 }

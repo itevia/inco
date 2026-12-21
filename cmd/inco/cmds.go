@@ -202,28 +202,54 @@ func runArtifactsList(packages, types []string, asJSON bool) error {
 	return err
 }
 
-// runArtifactsStatus compares the local content of the iFlow id with the tenant
-// and prints the result. It reports whether both contents are identical.
-func runArtifactsStatus(id, path, version string) (identical bool, err error) {
+// loadArtifact reads the local and tenant contents of the iFlow id.
+func loadArtifact(id, path, version string) (internal.ArtifactContents, error) {
 	config, clientID, clientSecret, err := loadInventoryConfig()
 	if err != nil {
-		return false, err
+		return internal.ArtifactContents{}, err
 	}
 	target, err := internal.ResolveStatusTarget(config.Artifacts, ".", id, path, version)
 	if err != nil {
-		return false, err
+		return internal.ArtifactContents{}, err
 	}
 	client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
-	status, err := internal.CompareArtifact(client, target)
+	return internal.LoadArtifact(client, target)
+}
+
+// runArtifactsStatus compares the local content of the iFlow id with the tenant
+// and prints the result. It reports whether both contents are identical.
+func runArtifactsStatus(id, path, version string) (identical bool, err error) {
+	contents, err := loadArtifact(id, path, version)
+	if err != nil {
+		return false, err
+	}
+	status := contents.Status()
+	var out bytes.Buffer
+	internal.RenderStatus(status, &out)
+	_, err = os.Stdout.Write(out.Bytes())
+	return status.Identical(), err
+}
+
+// runArtifactsDiff prints the line differences between the tenant and the local
+// content of the iFlow id. It reports whether both contents are identical.
+func runArtifactsDiff(id, path, version string) (identical bool, err error) {
+	contents, err := loadArtifact(id, path, version)
 	if err != nil {
 		return false, err
 	}
 	var out bytes.Buffer
-	internal.RenderStatus(status, &out)
-	if _, err := os.Stdout.Write(out.Bytes()); err != nil {
-		return false, err
+	internal.RenderDiff(contents, &out, useColors())
+	_, err = os.Stdout.Write(out.Bytes())
+	return contents.Status().Identical(), err
+}
+
+// useColors reports whether stdout is a terminal and NO_COLOR is not set.
+func useColors() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
 	}
-	return status.Identical(), nil
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func artifactTypeNames() []string {

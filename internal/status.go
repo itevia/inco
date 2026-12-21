@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -28,7 +29,7 @@ var timestampedFiles = []string{"metainfo.prop", "parameters.prop"}
 // such as "#Fri Dec 18 17:19:48 UTC 2026".
 var timestampLine = regexp.MustCompile(`(?m)^#[A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2} \S+ \d{4}\r?(\n|\z)`)
 
-// StatusTarget is what `inco artifacts status` compares: the local folder Dir
+// StatusTarget is what `inco artifacts status` and `inco artifacts diff` compare: the local folder Dir
 // and the Version of the iFlow ID on the tenant.
 type StatusTarget struct {
 	ID      string
@@ -90,71 +91,89 @@ func ResolveStatusTarget(artifacts []Artifact, rootDir, id, path, version string
 	return StatusTarget{ID: id, Version: version, Dir: ArtifactDir(rootDir, entry)}, nil
 }
 
-// CompareArtifact compares the local folder of target with what a pull of the
-// same version would write, leaving out the timestamps the tenant regenerates.
-// It only reads, from the tenant and from the folder.
-func CompareArtifact(client IArtifactDownloader, target StatusTarget) (ArtifactStatus, error) {
-	local, err := hashLocalDir(target.Dir)
+// ArtifactContents holds both sides of a comparison: the content of each file,
+// by '/'-separated path relative to the artifact folder, without the timestamps
+// the tenant regenerates.
+type ArtifactContents struct {
+	Target StatusTarget
+	Local  map[string][]byte
+	Remote map[string][]byte
+}
+
+// LoadArtifact reads the local folder of target, then authenticates and reads
+// the same version from the tenant. It only reads, on both sides.
+func LoadArtifact(client IArtifactDownloader, target StatusTarget) (ArtifactContents, error) {
+	local, err := readLocalContent(target.Dir)
 	if err != nil {
-		return ArtifactStatus{}, err
+		return ArtifactContents{}, err
 	}
 	if err := client.RequestToken(); err != nil {
-		return ArtifactStatus{}, fmt.Errorf("RequestToken: %w", err)
+		return ArtifactContents{}, fmt.Errorf("RequestToken: %w", err)
 	}
-	data, err := client.DownloadArtifact(Artifact{ID: target.ID, Version: target.Version})
+	remote, err := downloadContent(client, target)
 	if err != nil {
-		return ArtifactStatus{}, fmt.Errorf("download of %s (%s): %w", target.ID, target.Version, err)
+		return ArtifactContents{}, err
 	}
-	remote, err := hashArchive(data)
-	if err != nil {
-		return ArtifactStatus{}, fmt.Errorf("content of %s (%s): %w", target.ID, target.Version, err)
-	}
+	return ArtifactContents{Target: target, Local: local, Remote: remote}, nil
+}
 
+// Status compares both sides.
+func (c ArtifactContents) Status() ArtifactStatus {
 	status := ArtifactStatus{
-		Target:            target,
-		LocalFingerprint:  fingerprintFiles(local),
-		RemoteFingerprint: fingerprintFiles(remote),
+		Target:            c.Target,
+		LocalFingerprint:  fingerprintContent(c.Local),
+		RemoteFingerprint: fingerprintContent(c.Remote),
 	}
-	for _, path := range slices.Sorted(maps.Keys(local)) {
-		sum, ok := remote[path]
+	for _, path := range slices.Sorted(maps.Keys(c.Local)) {
+		remote, ok := c.Remote[path]
 		switch {
 		case !ok:
 			status.LocalOnly = append(status.LocalOnly, path)
-		case sum != local[path]:
+		case !bytes.Equal(remote, c.Local[path]):
 			status.Modified = append(status.Modified, path)
 		}
 	}
-	for _, path := range slices.Sorted(maps.Keys(remote)) {
-		if _, ok := local[path]; !ok {
+	for _, path := range slices.Sorted(maps.Keys(c.Remote)) {
+		if _, ok := c.Local[path]; !ok {
 			status.RemoteOnly = append(status.RemoteOnly, path)
 		}
 	}
-	return status, nil
+	return status
 }
 
-// hashComparable is hashFiles, except that the timestamp comment of the
-// timestampedFiles is left out of their hash.
-func hashComparable(dir string) (map[string]string, error) {
-	hashes, err := hashFiles(dir)
-	if err != nil {
-		return nil, err
+// fingerprintContent is fingerprintDir on files held in memory.
+func fingerprintContent(files map[string][]byte) string {
+	hashes := make(map[string]string, len(files))
+	for path, data := range files {
+		sum := sha256.Sum256(data)
+		hashes[path] = hex.EncodeToString(sum[:])
 	}
-	for rel := range hashes {
-		if !slices.Contains(timestampedFiles, path.Base(rel)) {
-			continue
-		}
+	return fingerprintFiles(hashes)
+}
+
+// readContent returns the content of the regular files under dir, leaving out
+// the timestamp comment of the timestampedFiles.
+func readContent(dir string) (map[string][]byte, error) {
+	files, err := regularFiles(dir)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", dir, err)
+	}
+	contents := make(map[string][]byte, len(files))
+	for _, rel := range files {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(timestampLine.ReplaceAll(data, nil))
-		hashes[rel] = hex.EncodeToString(sum[:])
+		if slices.Contains(timestampedFiles, path.Base(rel)) {
+			data = timestampLine.ReplaceAll(data, nil)
+		}
+		contents[rel] = data
 	}
-	return hashes, nil
+	return contents, nil
 }
 
-// hashLocalDir is hashComparable on an artifact folder, which may be a symbolic link.
-func hashLocalDir(dir string) (map[string]string, error) {
+// readLocalContent is readContent on an artifact folder, which may be a symbolic link.
+func readLocalContent(dir string) (map[string][]byte, error) {
 	// WalkDir does not follow a root that is a symbolic link.
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -167,13 +186,27 @@ func hashLocalDir(dir string) (map[string]string, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("artifact folder %s is not a directory", dir)
 	}
-	return hashComparable(resolved)
+	return readContent(resolved)
 }
 
-// hashArchive is hashComparable on the content of a zip archive, extracted like a
-// pull does into a temporary folder.
-func hashArchive(data []byte) (map[string]string, error) {
-	tmp, err := os.MkdirTemp("", "inco-status-")
+// downloadContent returns what a pull of target would write, read by
+// readContent. The client must already have a token.
+func downloadContent(client IArtifactDownloader, target StatusTarget) (map[string][]byte, error) {
+	data, err := client.DownloadArtifact(Artifact{ID: target.ID, Version: target.Version})
+	if err != nil {
+		return nil, fmt.Errorf("download of %s (%s): %w", target.ID, target.Version, err)
+	}
+	contents, err := readArchive(data)
+	if err != nil {
+		return nil, fmt.Errorf("content of %s (%s): %w", target.ID, target.Version, err)
+	}
+	return contents, nil
+}
+
+// readArchive is readContent on a zip archive, extracted like a pull does into
+// a temporary folder.
+func readArchive(data []byte) (map[string][]byte, error) {
+	tmp, err := os.MkdirTemp("", "inco-compare-")
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +215,22 @@ func hashArchive(data []byte) (map[string]string, error) {
 	if err := replaceWithArchive(data, dir); err != nil {
 		return nil, err
 	}
-	return hashComparable(dir)
+	return readContent(dir)
+}
+
+// fileGroup is the files that differ in the same way.
+type fileGroup struct {
+	label string
+	paths []string
+}
+
+// groups returns the differing files in output order.
+func (s ArtifactStatus) groups() []fileGroup {
+	return []fileGroup{
+		{"modified", s.Modified},
+		{"local only", s.LocalOnly},
+		{"remote only", s.RemoteOnly},
+	}
 }
 
 // RenderStatus prints the verdict, both fingerprints and the differing files.
@@ -194,14 +242,7 @@ func RenderStatus(status ArtifactStatus, w io.Writer) {
 	fmt.Fprintf(w, "%s %s (%s) %s\n", verdict, status.Target.ID, status.Target.Version, status.Target.Dir)
 	fmt.Fprintf(w, "  local   %s\n", status.LocalFingerprint)
 	fmt.Fprintf(w, "  remote  %s\n", status.RemoteFingerprint)
-	for _, group := range []struct {
-		label string
-		paths []string
-	}{
-		{"modified", status.Modified},
-		{"local only", status.LocalOnly},
-		{"remote only", status.RemoteOnly},
-	} {
+	for _, group := range status.groups() {
 		for _, path := range group.paths {
 			fmt.Fprintf(w, "  %-11s  %s\n", group.label, path)
 		}
