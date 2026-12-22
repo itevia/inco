@@ -13,21 +13,7 @@ var ErrInvalidArtifact = errors.New("invalid artifact")
 type Config struct {
 	IntegrationSuiteTokenURL string     `yaml:"tokenURL"`
 	IntegrationSuiteAPIURL   string     `yaml:"url"`
-	TestPaths                []string   `yaml:"testPaths"`
-	UploadScripts            []Iflow    `yaml:"uploadScripts"`
 	Artifacts                []Artifact `yaml:"artifacts"`
-}
-
-type Iflow struct {
-	ID      string   `yaml:"id"`
-	Version string   `yaml:"version"`
-	Scripts []Script `yaml:"scripts"`
-}
-
-type Script struct {
-	ID   string `yaml:"id"`
-	Type string `yaml:"type"`
-	Path string `yaml:"path"`
 }
 
 // PurposeE2E marks an artifact that exists only for end-to-end tests, such as a mock.
@@ -194,6 +180,25 @@ func (a Artifact) Validate() error {
 		}
 	}
 	return nil
+}
+
+// obsoleteKeys are root keys of the manifest that inco no longer reads.
+var obsoleteKeys = []string{"testPaths", "uploadScripts"}
+
+// ObsoleteKeys returns the obsolete root keys present in the manifest data, in
+// a fixed order. It returns nil when there are none or the data is not YAML.
+func ObsoleteKeys(data []byte) []string {
+	var root map[string]any
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil
+	}
+	var found []string
+	for _, key := range obsoleteKeys {
+		if _, ok := root[key]; ok {
+			found = append(found, key)
+		}
+	}
+	return found
 }
 
 func LoadConfig(data []byte) Config {

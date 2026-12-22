@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The obsolete keys testPaths and uploadScripts no longer prevent loading.
 func TestLoadConfigWithoutArtifacts(t *testing.T) {
 	cfg := LoadConfig([]byte(`
 tokenURL: https://token
@@ -25,8 +26,6 @@ uploadScripts:
 `))
 	require.Equal(t, "https://token", cfg.IntegrationSuiteTokenURL)
 	require.Equal(t, "https://api", cfg.IntegrationSuiteAPIURL)
-	require.Equal(t, []string{"tools/runTests.groovy"}, cfg.TestPaths)
-	require.Len(t, cfg.UploadScripts, 1)
 	require.Empty(t, cfg.Artifacts)
 }
 
@@ -268,4 +267,26 @@ func TestReadmeManifestExample(t *testing.T) {
 		ids = append(ids, p.ID())
 	}
 	require.Equal(t, []string{"<SECURED IFLOW ID>_Live"}, ids)
+}
+
+func TestObsoleteKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want []string
+	}{
+		{name: "Both", data: "uploadScripts: []\ntestPaths:\n  - a.groovy\nurl: https://api\n", want: []string{"testPaths", "uploadScripts"}},
+		{name: "OneKey", data: "url: https://api\nuploadScripts:\n  - id: x\n", want: []string{"uploadScripts"}},
+		{name: "EmptyValue", data: "testPaths: []\n", want: []string{"testPaths"}},
+		{name: "NullValue", data: "testPaths:\n", want: []string{"testPaths"}},
+		{name: "None", data: "url: https://api\nartifacts: []\n", want: nil},
+		{name: "Nested", data: "artifacts:\n  - id: x\n    testPaths: [a]\n", want: nil},
+		{name: "InvalidYAML", data: "testPaths: [\n", want: nil},
+		{name: "Empty", data: "", want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, ObsoleteKeys([]byte(tt.data)))
+		})
+	}
 }

@@ -42,17 +42,6 @@ func TestBuildFetchCSRFRequest(t *testing.T) {
 	require.Equal(t, xcsrfFetch, request.Header.Get(xcsrfToken))
 }
 
-func TestBuildUpdateResourceRequest(t *testing.T) {
-	_, err := buildUpdateResourceRequest("://bad-url", Iflow{ID: "iflowid", Version: "iflowversion"}, Script{ID: "scriptid", Type: "scripttype", Path: "scriptpath"}, []byte("{\"a\":\"b\"}"), "myaccesstoken", "myxscrftoken")
-	require.Error(t, err)
-	request, err := buildUpdateResourceRequest("https://api.itevia.com", Iflow{ID: "iflowid", Version: "iflowversion"}, Script{ID: "scriptid", Type: "scripttype", Path: "scriptpath"}, []byte("{\"a\":\"b\"}"), "myaccesstoken", "myxscrftoken")
-	require.Nil(t, err)
-	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='iflowid',Version='iflowversion')/$links/Resources(Name='scriptid',ResourceType='scripttype')", request.URL.RequestURI())
-	require.Equal(t, "Bearer myaccesstoken", request.Header.Get("Authorization"))
-	require.Equal(t, "myxscrftoken", request.Header.Get(xcsrfToken))
-	require.Equal(t, "application/json", request.Header.Get("Content-Type"))
-}
-
 func TestGetAccessTokenFromResponse(t *testing.T) {
 	_, err := getAccessTokenFromResponse(&http.Response{
 		StatusCode: http.StatusBadRequest,
@@ -133,50 +122,6 @@ func TestBTPClientRequestToken(t *testing.T) {
 
 		require.Nil(t, client.RequestToken())
 		require.Equal(t, "myaccesstoken", client.accessToken)
-	})
-}
-
-func TestBTPClientUpdateResource(t *testing.T) {
-	t.Run("NoAccessToken", func(t *testing.T) {
-		client := NewBTPClient(nil, ttokenURL, tapiURL, tclientID, tclientSecret)
-		require.ErrorIs(t, client.UpdateIflowResource([]byte(`data`), Iflow{}, Script{}), ErrNoAccessToken)
-	})
-
-	t.Run("NoCSRFToken", func(t *testing.T) {
-		client := NewBTPClient(nil, ttokenURL, tapiURL, tclientID, tclientSecret)
-		client.accessToken = "myaccesstoken"
-		require.ErrorIs(t, client.UpdateIflowResource([]byte(`data`), Iflow{}, Script{}), ErrNoCSRFToken)
-	})
-
-	t.Run("FailBuildRequest", func(t *testing.T) {
-		mockedHTTPClient := newMockedHTTPClient([]mockedResponse{})
-		client := NewBTPClient(mockedHTTPClient, ttokenURL, tapiBadURL, tclientID, tclientSecret)
-		client.accessToken = "myaccesstoken"
-		client.csrfToken = "mycsrftoken"
-		require.Error(t, client.UpdateIflowResource([]byte(`data`), Iflow{}, Script{}))
-	})
-
-	t.Run("FailHttpDo", func(t *testing.T) {
-		mockedHTTPClient := newMockedHTTPClient([]mockedResponse{{err: fmt.Errorf("http do send")}})
-		client := NewBTPClient(mockedHTTPClient, ttokenURL, tapiURL, tclientID, tclientSecret)
-		client.accessToken = "myaccesstoken"
-		client.csrfToken = "mycsrftoken"
-		require.ErrorContains(t, client.UpdateIflowResource([]byte(`data`), Iflow{ID: "iid", Version: "iversion"}, Script{ID: "sid", Type: "stype"}), "http do send")
-	})
-
-	t.Run("FailInvalidResponseStatus", func(t *testing.T) {
-		mockedHTTPClient := newMockedHTTPClient([]mockedResponse{{res: &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(bytes.NewReader([]byte(`{"message":"error cause"}`)))}}})
-		client := NewBTPClient(mockedHTTPClient, ttokenURL, tapiURL, tclientID, tclientSecret)
-		client.accessToken = "myaccesstoken"
-		client.csrfToken = "mycsrftoken"
-		require.ErrorIs(t, client.UpdateIflowResource([]byte(`data`), Iflow{ID: "iid", Version: "iversion"}, Script{ID: "sid", Type: "stype"}), ErrUnexpectedStatusCode)
-	})
-	t.Run("Valid", func(t *testing.T) {
-		mockedHTTPClient := newMockedHTTPClient([]mockedResponse{{res: &http.Response{StatusCode: http.StatusCreated}}})
-		client := NewBTPClient(mockedHTTPClient, ttokenURL, tapiURL, tclientID, tclientSecret)
-		client.accessToken = "myaccesstoken"
-		client.csrfToken = "mycsrftoken"
-		require.Nil(t, client.UpdateIflowResource([]byte(`data`), Iflow{ID: "iid", Version: "iversion"}, Script{ID: "sid", Type: "stype"}))
 	})
 }
 

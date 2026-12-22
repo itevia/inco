@@ -1,19 +1,10 @@
 # Welcome to inco
 
-**inco** tests scripts and provides the resources to the associated SAP integration flow.<br/>
-To be used in CICD pipelines to easily test and upload every script used in you SAP iflow.<br/>
-**inco** will search a manifest file inco.yaml where it is invoked.
+**inco** keeps the SAP Integration Suite artifacts of a project in a git repository: it pulls them from the tenant, compares them with the tenant, pushes them back to the tenant's draft and deploys them for end-to-end tests.<br/>
+It works locally and in CI/CD pipelines.<br/>
+**inco** reads the manifest `inco.yaml` of the directory where it is invoked.
 
 # Getting started
-
-## Install Dependencies
-
-Install groovy<br/>
-```sudo apt-get install groovy```<br/>
-Then verify installation<br/>
-```groovy --version```
-
-
 
 ## Install inco
 
@@ -56,25 +47,7 @@ Create a inco.yaml file at root of your project
 |------------|------|--------------------|
 | tokenURL       |string| Required 
 | url      |string| Required
-| testPaths       |[string]| Required - list of paths to find test scripts to run
-| uploadScripts      |[Iflow]| Required - list of UploadScript
 | artifacts      |[Artifact]| Optional - list of artifacts to download with `inco pull`, send back with `inco push` and deploy for end-to-end tests with `inco e2e deploy`
-
-#### Iflow Object
-
-| Field Name | Type | Additional info |
-|------------|------|-----------------|
-| id       |string| Required - 
-| version      |string| Required - `active` or `x.x.x`
-| scripts     |[Script]| Required - 
-
-#### Script Object
-
-| Field Name | Type | Additional info |
-|------------|------|-----------------|
-| id       |string| Required - 
-| type      |string| Required - `groovy`
-| path     |string| Required - path to find script to upload
 
 #### Artifact Object
 
@@ -107,18 +80,6 @@ The manifest must be at project root.
 ```
 tokenURL: https://<tenant>.authentication.eu10.hana.ondemand.com
 url: https://<tenant>.hana.ondemand.com
-testPaths:
-  - tools/runTests.groovy
-uploadScripts:
-  - id: <IFLOW ID>
-    version: active
-    scripts:
-      - id: script1.groovy
-        type: groovy
-        path: src/script1.groovy
-      - id: script2.groovy
-        type: groovy
-        path: src/script2.groovy
 artifacts:
   - id: <IFLOW ID>
     package: <PACKAGE ID>

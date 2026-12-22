@@ -16,7 +16,6 @@ import (
 
 const (
 	tokenURLGrantType   = "%s?grant_type=client_credentials"
-	updateScriptURL     = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$links/Resources(Name='%s',ResourceType='%s')"
 	fetchCSRFTokenURL   = "%s/api/v1/"
 	downloadArtifactURL = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/$value"
 	updateArtifactURL   = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')"
@@ -41,12 +40,6 @@ func NewBTPClient(httpClient httpClient, tokenURL, apiURL, clientID, clientSecre
 		clientSecret: clientSecret,
 		hc:           httpClient,
 	}
-}
-
-type IBTPClient interface {
-	RequestToken() error
-	FetchCSRFToken() error
-	UpdateIflowResource(data []byte, iflow Iflow, script Script) error
 }
 
 // IArtifactDownloader downloads Integration Suite designtime artifacts.
@@ -127,30 +120,6 @@ func (c *BTPClient) FetchCSRFToken() error {
 		return fmt.Errorf("%w: not found in xcsrf response header", ErrNoCSRFToken)
 	}
 	c.csrfToken = token
-	return nil
-}
-
-func (c *BTPClient) UpdateIflowResource(data []byte, iflow Iflow, script Script) error {
-	if c.accessToken == "" {
-		return fmt.Errorf("%w: request access token first", ErrNoAccessToken)
-	}
-	if c.csrfToken == "" {
-		return fmt.Errorf("%w: request csrf token first", ErrNoCSRFToken)
-	}
-	payload := fmt.Sprintf("{\"ResourceContent\": \"%s\"}", base64.StdEncoding.EncodeToString(data))
-	request, err := buildUpdateResourceRequest(c.apiURL, iflow, script, []byte(payload), c.accessToken, c.csrfToken)
-	if err != nil {
-		return err
-	}
-	res, err := c.hc.Do(request)
-	if err != nil {
-		return err
-	}
-
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(res.Body)
-		return fmt.Errorf("%w - %s", ErrUnexpectedStatusCode, body)
-	}
 	return nil
 }
 
@@ -241,18 +210,6 @@ func buildFetchCSRFRequest(apiURL, accessToken string) (*http.Request, error) {
 	}
 	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 	request.Header.Add(xcsrfToken, xcsrfFetch)
-	return request, nil
-}
-
-func buildUpdateResourceRequest(apiURL string, iflow Iflow, script Script, payload []byte, accessToken, token string) (*http.Request, error) {
-	url := fmt.Sprintf(updateScriptURL, apiURL, iflow.ID, iflow.Version, script.ID, script.Type)
-	request, err := http.NewRequest(http.MethodPut, url, bytes.NewReader([]byte(payload)))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Add(contentType, applicationJSON)
-	request.Header.Add(xcsrfToken, token)
-	request.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 	return request, nil
 }
 

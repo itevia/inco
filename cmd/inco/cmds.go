@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/itevia/inco/internal"
@@ -19,27 +21,41 @@ const (
 	ENV_CPI_TOKEN_URL = "CPI_TOKEN_URL"
 	ENV_CPI_API_URL   = "CPI_API_URL"
 
-	timeout         = time.Second * 10
 	downloadTimeout = time.Second * 60
 )
 
 const configPath = "inco.yaml"
 
-func runTests() error {
-	cfgBytes, err := os.ReadFile(configPath)
+// obsoleteKeysWarning makes sure the warning about obsolete manifest keys is
+// printed at most once per run.
+var obsoleteKeysWarning sync.Once
+
+// readManifest reads inco.yaml and warns on stderr about the keys that inco no
+// longer reads.
+func readManifest() ([]byte, error) {
+	data, err := os.ReadFile(configPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	config := internal.LoadConfig(cfgBytes)
-	if !internal.ExecuteTests(config.TestPaths, os.Stdout, os.Stderr) {
-		return fmt.Errorf("tests failed")
+	if keys := internal.ObsoleteKeys(data); len(keys) > 0 {
+		obsoleteKeysWarning.Do(func() {
+			fmt.Fprintf(os.Stderr, "warning: %s %s no longer used by inco: remove %s from %s\n",
+				strings.Join(keys, ", "), plural(len(keys), "is", "are"), plural(len(keys), "it", "them"), configPath)
+		})
 	}
-	return nil
+	return data, nil
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // loadConfigWithEnv reads the manifest and completes it with CPI env variables.
 func loadConfigWithEnv() (config internal.Config, clientID, clientSecret string, err error) {
-	cfgBytes, err := os.ReadFile(configPath)
+	cfgBytes, err := readManifest()
 	if err != nil {
 		return internal.Config{}, "", "", err
 	}
@@ -51,19 +67,6 @@ func loadConfigWithEnv() (config internal.Config, clientID, clientSecret string,
 		config.IntegrationSuiteAPIURL = os.Getenv(ENV_CPI_API_URL)
 	}
 	return config, os.Getenv(ENV_CPI_USER), os.Getenv(ENV_CPI_PASSWORD), nil
-}
-
-func runUploads() error {
-	config, clientID, clientSecret, err := loadConfigWithEnv()
-	if err != nil {
-		return err
-	}
-	btpclient := internal.NewBTPClient(&http.Client{Timeout: timeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
-	if err := internal.UploadScripts(btpclient, os.ReadFile, config.UploadScripts); err != nil {
-		return err
-	}
-	fmt.Println("Upload completed !")
-	return nil
 }
 
 // artifactSelection holds the --artifacts and --packages flags of pull and push.
@@ -230,7 +233,7 @@ func runE2EDeploy(suite string, deployTimeout time.Duration) error {
 // Unlike loadConfigWithEnv, a missing inco.yaml is not an error: the URLs then
 // come from the CPI_* variables. A URL still empty is an error.
 func loadInventoryConfig() (config internal.Config, clientID, clientSecret string, err error) {
-	cfgBytes, err := os.ReadFile(configPath)
+	cfgBytes, err := readManifest()
 	switch {
 	case err == nil:
 		config = internal.LoadConfig(cfgBytes)
