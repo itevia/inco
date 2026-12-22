@@ -30,12 +30,14 @@ type downloaderMock struct {
 	contents          map[string][]byte
 	errors            map[string]error
 	downloaded        []string
+	versions          []string
 }
 
 func (d *downloaderMock) RequestToken() error { return d.requestTokenError }
 
 func (d *downloaderMock) DownloadArtifact(a Artifact) ([]byte, error) {
 	d.downloaded = append(d.downloaded, a.ID)
+	d.versions = append(d.versions, a.Version)
 	if err := d.errors[a.ID]; err != nil {
 		return nil, err
 	}
@@ -153,5 +155,93 @@ func TestPullArtifacts(t *testing.T) {
 		}))
 		require.FileExists(t, filepath.Join(root, packagesDir, "pkg1", "a", "META-INF", "MANIFEST.MF"))
 		require.FileExists(t, filepath.Join(root, packagesDir, "pkg2", "b", "META-INF", "MANIFEST.MF"))
+	})
+}
+
+func TestPullChangedArtifacts(t *testing.T) {
+	tenant := map[string]string{
+		"META-INF/MANIFEST.MF":                     "Manifest-Version: 1.0",
+		"src/main/resources/parameters.prop":       "#Mon Dec 21 09:05:01 CET 2026\nkey=value\n",
+		"src/main/resources/script/script1.groovy": "println 'hello'",
+	}
+	local := map[string]string{
+		"META-INF/MANIFEST.MF":                     "Manifest-Version: 1.0",
+		"src/main/resources/parameters.prop":       "#Fri Dec 18 17:19:48 UTC 2026\nkey=value\n",
+		"src/main/resources/script/script1.groovy": "println 'hello'",
+	}
+	params := filepath.Join("src", "main", "resources", "parameters.prop")
+	script := filepath.Join("src", "main", "resources", "script", "script1.groovy")
+
+	t.Run("FailingRequestToken", func(t *testing.T) {
+		client := &downloaderMock{requestTokenError: ErrUnexpectedStatusCode}
+		require.ErrorIs(t, PullChangedArtifacts(client, t.TempDir(), []Artifact{{ID: "a", Package: "p", Version: "active"}}), ErrUnexpectedStatusCode)
+		require.Empty(t, client.downloaded)
+	})
+
+	t.Run("IdenticalExceptTimestampLeavesFolderUntouched", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, packagesDir, "pkg", "a")
+		writeFiles(t, dir, local)
+		client := &downloaderMock{contents: map[string][]byte{"a": buildZip(t, tenant)}}
+		require.NoError(t, PullChangedArtifacts(client, root, []Artifact{{ID: "a", Package: "pkg", Version: "active"}}))
+		require.Equal(t, []string{"a"}, client.downloaded)
+		require.Equal(t, local["src/main/resources/parameters.prop"], readFile(t, filepath.Join(dir, params)))
+	})
+
+	t.Run("DifferentReplacesFolder", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, packagesDir, "pkg", "a")
+		writeFiles(t, dir, local)
+		writeFiles(t, dir, map[string]string{"src/main/resources/script/script1.groovy": "println 'edited'", "stale.txt": "x"})
+		client := &downloaderMock{contents: map[string][]byte{"a": buildZip(t, tenant)}}
+		require.NoError(t, PullChangedArtifacts(client, root, []Artifact{{ID: "a", Package: "pkg", Version: "active"}}))
+		require.Equal(t, "println 'hello'", readFile(t, filepath.Join(dir, script)))
+		require.NoFileExists(t, filepath.Join(dir, "stale.txt"))
+		require.Equal(t, tenant["src/main/resources/parameters.prop"], readFile(t, filepath.Join(dir, params)))
+	})
+
+	t.Run("MissingFolderIsPulled", func(t *testing.T) {
+		root := t.TempDir()
+		client := &downloaderMock{contents: map[string][]byte{"a": buildZip(t, tenant)}}
+		require.NoError(t, PullChangedArtifacts(client, root, []Artifact{{ID: "a", Package: "pkg", Version: "active"}}))
+		require.Equal(t, "println 'hello'", readFile(t, filepath.Join(root, packagesDir, "pkg", "a", script)))
+	})
+
+	t.Run("UnreadableFolderFails", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, packagesDir, "pkg", "a")
+		writeFiles(t, filepath.Dir(path), map[string]string{"a": "not a folder"})
+		client := &downloaderMock{contents: map[string][]byte{"a": buildZip(t, tenant)}}
+		require.ErrorContains(t, PullChangedArtifacts(client, root, []Artifact{{ID: "a", Package: "pkg", Version: "active"}}), "some artifacts failed")
+		require.Equal(t, "not a folder", readFile(t, path))
+	})
+
+	t.Run("PinnedVersionIsDownloaded", func(t *testing.T) {
+		client := &downloaderMock{contents: map[string][]byte{"a": buildZip(t, tenant)}}
+		require.NoError(t, PullChangedArtifacts(client, t.TempDir(), []Artifact{{ID: "a", Package: "pkg", Version: "1.0.3"}}))
+		require.Equal(t, []string{"1.0.3"}, client.versions)
+	})
+
+	t.Run("FailureDoesNotStopOthersAndKeepsFolder", func(t *testing.T) {
+		root := t.TempDir()
+		first := filepath.Join(root, packagesDir, "pkg", "first")
+		writeFiles(t, first, map[string]string{"keep.txt": "keep"})
+		client := &downloaderMock{
+			contents: map[string][]byte{"second": buildZip(t, tenant)},
+			errors:   map[string]error{"first": fmt.Errorf("%w: 404", ErrUnexpectedStatusCode)},
+		}
+		err := PullChangedArtifacts(client, root, []Artifact{
+			{ID: "first", Package: "pkg", Version: "active"},
+			{ID: "second", Package: "pkg", Version: "active"},
+		})
+		require.ErrorContains(t, err, "some artifacts failed")
+		require.Equal(t, "keep", readFile(t, filepath.Join(first, "keep.txt")))
+		require.FileExists(t, filepath.Join(root, packagesDir, "pkg", "second", script))
+	})
+
+	t.Run("InvalidEntrySkipsDownload", func(t *testing.T) {
+		client := &downloaderMock{}
+		require.Error(t, PullChangedArtifacts(client, t.TempDir(), []Artifact{{ID: "a", Package: "../outside", Version: "active"}}))
+		require.Empty(t, client.downloaded)
 	})
 }

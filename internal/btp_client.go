@@ -62,6 +62,16 @@ type IArtifactUploader interface {
 	UploadArtifact(artifact Artifact, name string, content []byte) error
 }
 
+// IArtifactSyncer downloads the draft of artifacts to compare them before
+// updating it.
+type IArtifactSyncer interface {
+	IArtifactDownloader
+	FetchCSRFToken() error
+	UploadArtifact(artifact Artifact, name string, content []byte) error
+}
+
+var _ IArtifactSyncer = (*BTPClient)(nil)
+
 type httpClient interface {
 	Do(*http.Request) (*http.Response, error)
 }

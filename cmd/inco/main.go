@@ -38,15 +38,17 @@ func main() {
 			{
 				Name:  "pull",
 				Usage: "use config to download artifacts into packages/<package>/<id>/",
-				Action: func(context.Context, *cli.Command) error {
-					return runPull()
+				Flags: selectionFlags("pull"),
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					return runPull(readSelection(cmd))
 				},
 			},
 			{
 				Name:  "push",
 				Usage: "use config to send packages/<package>/<id>/ to the iflow draft (active version)",
-				Action: func(context.Context, *cli.Command) error {
-					return runPush()
+				Flags: selectionFlags("push"),
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					return runPush(readSelection(cmd))
 				},
 			},
 			{
@@ -167,5 +169,28 @@ func compareCommand(name, usage string, run func(id, path, version string) (bool
 			}
 			return nil
 		},
+	}
+}
+
+// selectionFlags are the --artifacts and --packages flags of pull and push.
+func selectionFlags(verb string) []cli.Flag {
+	return []cli.Flag{
+		&cli.StringSliceFlag{
+			Name:  "artifacts",
+			Usage: "only " + verb + " these artifact IDs of " + configPath + " that differ from the tenant, repeatable or comma-separated",
+		},
+		&cli.StringSliceFlag{
+			Name:  "packages",
+			Usage: "only " + verb + " the artifacts of " + configPath + " in these package IDs that differ from the tenant, repeatable or comma-separated",
+		},
+	}
+}
+
+func readSelection(cmd *cli.Command) artifactSelection {
+	return artifactSelection{
+		artifactsSet: cmd.IsSet("artifacts"),
+		artifacts:    cmd.StringSlice("artifacts"),
+		packagesSet:  cmd.IsSet("packages"),
+		packages:     cmd.StringSlice("packages"),
 	}
 }
