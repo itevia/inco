@@ -145,6 +145,37 @@ func runPush(selection artifactSelection) error {
 	return nil
 }
 
+// runStatus compares the selected artifacts of the manifest with the tenant,
+// prints one line per artifact and returns the exit status of the comparison.
+func runStatus(selection artifactSelection) (exit int, err error) {
+	config, clientID, clientSecret, err := loadConfigWithEnv()
+	if err != nil {
+		return 0, err
+	}
+	artifacts := config.Artifacts
+	if selection.selective() {
+		if artifacts, err = selection.selectArtifacts(artifacts); err != nil {
+			return 0, err
+		}
+	} else if len(artifacts) == 0 {
+		fmt.Println("No artifacts declared in", configPath)
+		return 0, nil
+	}
+	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	entries, err := internal.ProjectStatus(btpclient, ".", artifacts)
+	if err != nil {
+		return 0, err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderProjectStatus(entries, &out); err != nil {
+		return 0, err
+	}
+	if _, err := os.Stdout.Write(out.Bytes()); err != nil {
+		return 0, err
+	}
+	return internal.ProjectStatusExit(entries), nil
+}
+
 func runE2EDeploy(suite string, deployTimeout time.Duration) error {
 	suites, err := internal.ParseSuites(suite)
 	if err != nil {
