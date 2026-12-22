@@ -40,6 +40,68 @@ func PushArtifacts(client IArtifactUploader, rootDir string, artifacts []Artifac
 	return pushErr
 }
 
+// PushChangedArtifacts is PushArtifacts for a selection: each artifact is first
+// compared with its active draft, and only the differing ones are sent. The CSRF
+// token is only requested when at least one artifact must be sent.
+func PushChangedArtifacts(client IArtifactSyncer, rootDir string, artifacts []Artifact) error {
+	if err := client.RequestToken(); err != nil {
+		return fmt.Errorf("RequestToken: %w", err)
+	}
+
+	var pushErr error
+	fail := func(artifact Artifact, err error) {
+		fmt.Printf("FAILURE pushing %s, %v\n", artifact.ID, err)
+		pushErr = fmt.Errorf("some artifacts failed to push")
+	}
+	var queue []Artifact
+	for _, artifact := range artifacts {
+		changed, err := artifactChanged(client, rootDir, artifact)
+		switch {
+		case err != nil:
+			fail(artifact, err)
+		case !changed:
+			fmt.Printf("UNCHANGED %s (%s) %s\n", artifact.ID, activeVersion, ArtifactDir(rootDir, artifact))
+		default:
+			queue = append(queue, artifact)
+		}
+	}
+	if len(queue) == 0 {
+		return pushErr
+	}
+
+	if err := client.FetchCSRFToken(); err != nil {
+		for _, artifact := range queue {
+			fail(artifact, fmt.Errorf("FetchCSRFToken: %w", err))
+		}
+		return pushErr
+	}
+	for _, artifact := range queue {
+		if err := pushArtifact(client, rootDir, artifact); err != nil {
+			fail(artifact, err)
+			continue
+		}
+		fmt.Printf("SUCCESS pushing %s from %s\n", artifact.ID, ArtifactDir(rootDir, artifact))
+	}
+	return pushErr
+}
+
+// artifactChanged reports whether the local folder of artifact differs from
+// its active draft on the tenant.
+func artifactChanged(client IArtifactDownloader, rootDir string, artifact Artifact) (bool, error) {
+	if err := artifact.Validate(); err != nil {
+		return false, err
+	}
+	local, err := readLocalContent(ArtifactDir(rootDir, artifact))
+	if err != nil {
+		return false, err
+	}
+	remote, err := downloadContent(client, StatusTarget{ID: artifact.ID, Version: activeVersion})
+	if err != nil {
+		return false, err
+	}
+	return fingerprintContent(local) != fingerprintContent(remote), nil
+}
+
 func pushArtifact(client IArtifactUploader, rootDir string, artifact Artifact) error {
 	if err := artifact.Validate(); err != nil {
 		return err

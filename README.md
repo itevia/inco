@@ -263,6 +263,36 @@ packages/
 
 If an artifact fails, the other artifacts are still pulled and the command exits with an error.
 
+## Selective pull and push
+
+```
+inco pull [--artifacts <id>,...] [--packages <package>,...]
+inco push [--artifacts <id>,...] [--packages <package>,...]
+```
+
+With `--artifacts` or `--packages`, `pull` and `push` only handle the selected entries of `inco.yaml`, and among them only the artifacts whose local content differs from the tenant. Both flags are repeatable and accept comma-separated values. When both are given, the selection is their union. They only select entries declared in `inco.yaml`: an ID or a package that matches no entry is an error, and nothing is pulled or pushed.
+
+```bash
+inco pull --artifacts Payment_Inbound,Order_Sync
+inco push --packages ItePayments
+```
+
+Each selected artifact is compared like with `inco artifacts status`, ignoring the timestamp comment of `metainfo.prop` and `parameters.prop`:
+
+- `pull` compares the local folder with the entry's `version`. The folder is replaced only if the contents differ or the folder does not exist.
+- `push` compares the local folder with the `active` draft, the one it overwrites, whatever the entry's `version`. Only differing artifacts are sent.
+
+An identical artifact is reported as `UNCHANGED` and left as is, on both sides:
+
+```
+UNCHANGED Order_Sync (active) packages/ItePayments/Order_Sync
+SUCCESS pulling Payment_Inbound (active) into packages/ItePayments/Payment_Inbound
+```
+
+A selective `push` downloads each selected artifact before deciding, so it is slower than a plain `push`. Without either flag, `pull` and `push` handle every entry without comparing, as described in [Pull artifacts](#pull-artifacts) and [Push artifacts](#push-artifacts).
+
+> **Warning**: a difference does not tell which side changed. A selective `pull` still overwrites local changes that were not pushed, and a selective `push` still overwrites changes made in the Web UI. Run `inco artifacts diff <id>` first to see what would be replaced.
+
 ## Push artifacts
 
 ```inco push```

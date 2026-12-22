@@ -66,34 +66,79 @@ func runUploads() error {
 	return nil
 }
 
-func runPull() error {
+// artifactSelection holds the --artifacts and --packages flags of pull and push.
+type artifactSelection struct {
+	artifactsSet bool
+	artifacts    []string
+	packagesSet  bool
+	packages     []string
+}
+
+// selective reports whether a selection flag was given.
+func (s artifactSelection) selective() bool {
+	return s.artifactsSet || s.packagesSet
+}
+
+// selectArtifacts returns the entries of artifacts chosen by s.
+func (s artifactSelection) selectArtifacts(artifacts []internal.Artifact) ([]internal.Artifact, error) {
+	ids := internal.ParseSelectionValues(s.artifacts)
+	packages := internal.ParseSelectionValues(s.packages)
+	if s.artifactsSet && len(ids) == 0 {
+		return nil, fmt.Errorf("%w: --artifacts given without a value", internal.ErrSelection)
+	}
+	if s.packagesSet && len(packages) == 0 {
+		return nil, fmt.Errorf("%w: --packages given without a value", internal.ErrSelection)
+	}
+	return internal.SelectArtifacts(artifacts, ids, packages)
+}
+
+func runPull(selection artifactSelection) error {
 	config, clientID, clientSecret, err := loadConfigWithEnv()
 	if err != nil {
 		return err
 	}
-	if len(config.Artifacts) == 0 {
+	artifacts := config.Artifacts
+	if selection.selective() {
+		if artifacts, err = selection.selectArtifacts(artifacts); err != nil {
+			return err
+		}
+	} else if len(artifacts) == 0 {
 		fmt.Println("No artifacts declared in", configPath)
 		return nil
 	}
 	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
-	if err := internal.PullArtifacts(btpclient, ".", config.Artifacts); err != nil {
+	pull := internal.PullArtifacts
+	if selection.selective() {
+		pull = internal.PullChangedArtifacts
+	}
+	if err := pull(btpclient, ".", artifacts); err != nil {
 		return err
 	}
 	fmt.Println("Pull completed !")
 	return nil
 }
 
-func runPush() error {
+func runPush(selection artifactSelection) error {
 	config, clientID, clientSecret, err := loadConfigWithEnv()
 	if err != nil {
 		return err
 	}
-	if len(config.Artifacts) == 0 {
+	artifacts := config.Artifacts
+	if selection.selective() {
+		if artifacts, err = selection.selectArtifacts(artifacts); err != nil {
+			return err
+		}
+	} else if len(artifacts) == 0 {
 		fmt.Println("No artifacts declared in", configPath)
 		return nil
 	}
 	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
-	if err := internal.PushArtifacts(btpclient, ".", config.Artifacts); err != nil {
+	if selection.selective() {
+		err = internal.PushChangedArtifacts(btpclient, ".", artifacts)
+	} else {
+		err = internal.PushArtifacts(btpclient, ".", artifacts)
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Println("Push completed !")

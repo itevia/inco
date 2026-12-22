@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,56 @@ func PullArtifacts(client IArtifactDownloader, rootDir string, artifacts []Artif
 		fmt.Printf("SUCCESS pulling %s (%s) into %s\n", artifact.ID, artifact.Version, ArtifactDir(rootDir, artifact))
 	}
 	return pullErr
+}
+
+// PullChangedArtifacts is PullArtifacts for a selection: each artifact is
+// downloaded once and compared with its local folder, which is only replaced
+// when both contents differ or the folder does not exist.
+func PullChangedArtifacts(client IArtifactDownloader, rootDir string, artifacts []Artifact) error {
+	if err := client.RequestToken(); err != nil {
+		return fmt.Errorf("RequestToken: %w", err)
+	}
+
+	var pullErr error
+	for _, artifact := range artifacts {
+		dir := ArtifactDir(rootDir, artifact)
+		changed, err := pullChangedArtifact(client, dir, artifact)
+		switch {
+		case err != nil:
+			fmt.Printf("FAILURE pulling %s, %v\n", artifact.ID, err)
+			pullErr = fmt.Errorf("some artifacts failed to pull")
+		case !changed:
+			fmt.Printf("UNCHANGED %s (%s) %s\n", artifact.ID, artifact.Version, dir)
+		default:
+			fmt.Printf("SUCCESS pulling %s (%s) into %s\n", artifact.ID, artifact.Version, dir)
+		}
+	}
+	return pullErr
+}
+
+// pullChangedArtifact replaces dir with the tenant content of artifact unless
+// both are identical. It reports whether dir was replaced.
+func pullChangedArtifact(client IArtifactDownloader, dir string, artifact Artifact) (bool, error) {
+	if err := artifact.Validate(); err != nil {
+		return false, err
+	}
+	data, err := client.DownloadArtifact(artifact)
+	if err != nil {
+		return false, fmt.Errorf("download: %w", err)
+	}
+	remote, err := readArchive(data)
+	if err != nil {
+		return false, fmt.Errorf("content of %s (%s): %w", artifact.ID, artifact.Version, err)
+	}
+	local, err := readLocalContent(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return false, err
+	case fingerprintContent(local) == fingerprintContent(remote):
+		return false, nil
+	}
+	return true, replaceWithArchive(data, dir)
 }
 
 // ArtifactDir returns the folder where the artifact content is stored.
