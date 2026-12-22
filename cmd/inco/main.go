@@ -52,27 +52,12 @@ func main() {
 					return runPush(readSelection(cmd))
 				},
 			},
-			{
-				Name:  "status",
-				Usage: "compare every artifact of " + configPath + " with the tenant at its version; exits with 0 if all identical, 1 if one differs or is missing locally, 2 on error",
-				Flags: selectionFlags(
-					"only compare these artifact IDs of "+configPath+", repeatable or comma-separated",
-					"only compare the artifacts of "+configPath+" in these package IDs, repeatable or comma-separated",
-				),
-				OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
-					return cli.Exit(err, compareExitError)
-				},
-				Action: func(_ context.Context, cmd *cli.Command) error {
-					exit, err := runStatus(readSelection(cmd))
-					if err != nil {
-						return cli.Exit(err, compareExitError)
-					}
-					if exit != 0 {
-						return cli.Exit("", exit)
-					}
-					return nil
-				},
-			},
+			projectCompareCommand("status",
+				"compare every artifact of "+configPath+" with the tenant at its version; exits with 0 if all identical, 1 if one differs or is missing locally, 2 on error",
+				"compare", runStatus),
+			projectCompareCommand("diff",
+				"show the lines of every artifact of "+configPath+" that differ from the tenant at its version: - tenant, + local; exits with 0 if all identical, 1 if one differs or is missing locally, 2 on error",
+				"diff", runDiff),
 			{
 				Name:  "e2e",
 				Usage: "end-to-end test commands",
@@ -216,5 +201,31 @@ func readSelection(cmd *cli.Command) artifactSelection {
 		artifacts:    cmd.StringSlice("artifacts"),
 		packagesSet:  cmd.IsSet("packages"),
 		packages:     cmd.StringSlice("packages"),
+	}
+}
+
+// projectCompareCommand is a top-level command that compares the artifacts of
+// the manifest with the tenant. run returns the exit status of the comparison.
+func projectCompareCommand(name, usage, verb string, run func(artifactSelection) (int, error)) *cli.Command {
+	return &cli.Command{
+		Name:  name,
+		Usage: usage,
+		Flags: selectionFlags(
+			"only "+verb+" these artifact IDs of "+configPath+", repeatable or comma-separated",
+			"only "+verb+" the artifacts of "+configPath+" in these package IDs, repeatable or comma-separated",
+		),
+		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+			return cli.Exit(err, compareExitError)
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			exit, err := run(readSelection(cmd))
+			if err != nil {
+				return cli.Exit(err, compareExitError)
+			}
+			if exit != 0 {
+				return cli.Exit("", exit)
+			}
+			return nil
+		},
 	}
 }

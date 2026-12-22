@@ -145,24 +145,35 @@ func runPush(selection artifactSelection) error {
 	return nil
 }
 
-// runStatus compares the selected artifacts of the manifest with the tenant,
-// prints one line per artifact and returns the exit status of the comparison.
-func runStatus(selection artifactSelection) (exit int, err error) {
+// loadProjectArtifacts reads the manifest and returns the selected artifacts
+// and a client for the tenant. ok is false, after a message, when no artifact
+// is declared and nothing is selected.
+func loadProjectArtifacts(selection artifactSelection) (client *internal.BTPClient, artifacts []internal.Artifact, ok bool, err error) {
 	config, clientID, clientSecret, err := loadConfigWithEnv()
 	if err != nil {
-		return 0, err
+		return nil, nil, false, err
 	}
-	artifacts := config.Artifacts
+	artifacts = config.Artifacts
 	if selection.selective() {
 		if artifacts, err = selection.selectArtifacts(artifacts); err != nil {
-			return 0, err
+			return nil, nil, false, err
 		}
 	} else if len(artifacts) == 0 {
 		fmt.Println("No artifacts declared in", configPath)
-		return 0, nil
+		return nil, nil, false, nil
 	}
-	btpclient := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
-	entries, err := internal.ProjectStatus(btpclient, ".", artifacts)
+	client = internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	return client, artifacts, true, nil
+}
+
+// runStatus compares the selected artifacts of the manifest with the tenant,
+// prints one line per artifact and returns the exit status of the comparison.
+func runStatus(selection artifactSelection) (exit int, err error) {
+	client, artifacts, ok, err := loadProjectArtifacts(selection)
+	if err != nil || !ok {
+		return 0, err
+	}
+	entries, err := internal.ProjectStatus(client, ".", artifacts)
 	if err != nil {
 		return 0, err
 	}
@@ -171,6 +182,20 @@ func runStatus(selection artifactSelection) (exit int, err error) {
 		return 0, err
 	}
 	if _, err := os.Stdout.Write(out.Bytes()); err != nil {
+		return 0, err
+	}
+	return internal.ProjectStatusExit(entries), nil
+}
+
+// runDiff prints the line differences between the tenant and the selected
+// artifacts of the manifest, and returns the exit status of the comparison.
+func runDiff(selection artifactSelection) (exit int, err error) {
+	client, artifacts, ok, err := loadProjectArtifacts(selection)
+	if err != nil || !ok {
+		return 0, err
+	}
+	entries, err := internal.ProjectDiff(client, ".", artifacts, os.Stdout, os.Stderr, useColors())
+	if err != nil {
 		return 0, err
 	}
 	return internal.ProjectStatusExit(entries), nil
