@@ -38,7 +38,7 @@ func main() {
 			{
 				Name:  "pull",
 				Usage: "use config to download artifacts into packages/<package>/<id>/",
-				Flags: selectionFlags("pull"),
+				Flags: syncSelectionFlags("pull"),
 				Action: func(_ context.Context, cmd *cli.Command) error {
 					return runPull(readSelection(cmd))
 				},
@@ -46,9 +46,31 @@ func main() {
 			{
 				Name:  "push",
 				Usage: "use config to send packages/<package>/<id>/ to the iflow draft (active version)",
-				Flags: selectionFlags("push"),
+				Flags: syncSelectionFlags("push"),
+
 				Action: func(_ context.Context, cmd *cli.Command) error {
 					return runPush(readSelection(cmd))
+				},
+			},
+			{
+				Name:  "status",
+				Usage: "compare every artifact of " + configPath + " with the tenant at its version; exits with 0 if all identical, 1 if one differs or is missing locally, 2 on error",
+				Flags: selectionFlags(
+					"only compare these artifact IDs of "+configPath+", repeatable or comma-separated",
+					"only compare the artifacts of "+configPath+" in these package IDs, repeatable or comma-separated",
+				),
+				OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+					return cli.Exit(err, compareExitError)
+				},
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					exit, err := runStatus(readSelection(cmd))
+					if err != nil {
+						return cli.Exit(err, compareExitError)
+					}
+					if exit != 0 {
+						return cli.Exit("", exit)
+					}
+					return nil
 				},
 			},
 			{
@@ -172,17 +194,19 @@ func compareCommand(name, usage string, run func(id, path, version string) (bool
 	}
 }
 
-// selectionFlags are the --artifacts and --packages flags of pull and push.
-func selectionFlags(verb string) []cli.Flag {
+// syncSelectionFlags are the --artifacts and --packages flags of pull and push.
+func syncSelectionFlags(verb string) []cli.Flag {
+	return selectionFlags(
+		"only "+verb+" these artifact IDs of "+configPath+" that differ from the tenant, repeatable or comma-separated",
+		"only "+verb+" the artifacts of "+configPath+" in these package IDs that differ from the tenant, repeatable or comma-separated",
+	)
+}
+
+// selectionFlags are the --artifacts and --packages flags read by readSelection.
+func selectionFlags(artifactsUsage, packagesUsage string) []cli.Flag {
 	return []cli.Flag{
-		&cli.StringSliceFlag{
-			Name:  "artifacts",
-			Usage: "only " + verb + " these artifact IDs of " + configPath + " that differ from the tenant, repeatable or comma-separated",
-		},
-		&cli.StringSliceFlag{
-			Name:  "packages",
-			Usage: "only " + verb + " the artifacts of " + configPath + " in these package IDs that differ from the tenant, repeatable or comma-separated",
-		},
+		&cli.StringSliceFlag{Name: "artifacts", Usage: artifactsUsage},
+		&cli.StringSliceFlag{Name: "packages", Usage: packagesUsage},
 	}
 }
 

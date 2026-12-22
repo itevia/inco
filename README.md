@@ -179,6 +179,48 @@ inco artifacts list --json | jq 'group_by(.type) | map({type: .[0].type, count: 
 
 Package objects have the keys `id`, `name`, `version` and `modified` (RFC 3339 UTC timestamp, empty when unknown).
 
+## Status of the project
+
+```inco status [--artifacts <id>,...] [--packages <package>,...]```
+
+This command compares every artifact declared in `inco.yaml` with the tenant and prints one line per artifact, in the order of `inco.yaml`. It is read-only: it changes neither the local folders nor the tenant.
+
+```
+$ inco status
+IDENTICAL  Payment_Inbound  (active)  packages/ItePayments/Payment_Inbound
+DIFFERENT  Order_Sync       (active)  packages/ItePayments/Order_Sync
+MISSING    Mock_Backend     (active)  packages/ItePaymentsE2E/Mock_Backend
+ERROR      Legacy_Flow      (1.0.3)   download of Legacy_Flow (1.0.3): unexpected status code: 404 - not found
+```
+
+| State | Meaning |
+|-------|---------|
+| `IDENTICAL` | the local folder has the same content as the tenant |
+| `DIFFERENT` | the contents differ |
+| `MISSING` | the local folder `packages/<package>/<id>/` does not exist, for example before the first `inco pull` |
+| `ERROR` | invalid entry, unreadable folder or failed download; the reason is printed, and the next artifacts are still compared |
+
+Each artifact is compared with the tenant at the `version` of its entry, as with `inco artifacts status <id>`, and with the same rules: the timestamp comment of `metainfo.prop` and `parameters.prop` is ignored. For an entry pinned to a version such as `1.0.3`, `IDENTICAL` therefore means that `inco pull` would change nothing, not that `inco push` would change nothing: push compares with the `active` draft.
+
+`--artifacts` and `--packages` restrict the comparison to some entries, with the same rules as for [selective pull and push](#selective-pull-and-push).
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | every artifact is identical |
+| 1 | at least one artifact is different or missing locally, and none is in error |
+| 2 | at least one artifact is in error, or incorrect usage, missing `inco.yaml`, unknown selection, rejected credentials... |
+
+For example, in a CI job, to warn about differences but stop on an error:
+
+```bash
+code=0
+inco status || code=$?
+if [ "$code" -eq 1 ]; then echo "some artifacts differ from the tenant"; fi
+if [ "$code" -gt 1 ]; then exit "$code"; fi
+```
+
+To see which files or lines differ for one artifact, use [`inco artifacts status <id>`](#compare-an-artifact-with-the-tenant) or [`inco artifacts diff <id>`](#show-the-differences-with-the-tenant).
+
 ## Compare an artifact with the tenant
 
 ```inco artifacts status <id> [--path <folder>] [--version active|x.x.x]```
