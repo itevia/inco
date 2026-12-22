@@ -221,6 +221,40 @@ if [ "$code" -gt 1 ]; then exit "$code"; fi
 
 To see which files or lines differ for one artifact, use [`inco artifacts status <id>`](#compare-an-artifact-with-the-tenant) or [`inco artifacts diff <id>`](#show-the-differences-with-the-tenant).
 
+## Differences of the project
+
+```inco diff [--artifacts <id>,...] [--packages <package>,...]```
+
+This command shows the lines that differ between the tenant and the local content of every artifact declared in `inco.yaml`, in the order of `inco.yaml`. It finds the same differences as [`inco status`](#status-of-the-project) and, for each artifact, prints what [`inco artifacts diff <id>`](#show-the-differences-with-the-tenant) prints. It is read-only.
+
+```
+$ inco diff
+DIFFERENT Order_Sync (active) packages/ItePayments/Order_Sync
+modified     src/main/resources/script/a.groovy
+--- tenant/src/main/resources/script/a.groovy
++++ local/src/main/resources/script/a.groovy
+@@ -1 +1 @@
+-println 'hello'
++println 'edited'
+MISSING Mock_Backend (active) packages/ItePaymentsE2E/Mock_Backend
+```
+
+- An identical artifact prints nothing. When the whole project is identical, the output is empty.
+- `MISSING` means that the local folder does not exist. Its content is not shown, and the artifact is not downloaded: `inco pull --artifacts <id>` fetches it.
+- An artifact that cannot be compared (invalid entry, unreadable folder, failed download) is reported on stderr, as `ERROR <id> (<version>) <reason>`, and the next artifacts are still compared. `inco diff > project.diff` therefore writes only the differences.
+- `--artifacts` and `--packages` restrict the comparison, as for `inco status`.
+- The output is colored in a terminal. Set `NO_COLOR=1` to disable colors.
+
+The exit codes are those of `inco status`: 0 if every artifact is identical, 1 if at least one differs or is missing locally, 2 if at least one is in error or on any other error. For example, in a CI job, to keep the differences as an artifact of the job but stop on an error:
+
+```bash
+code=0
+inco diff > project.diff || code=$?
+if [ "$code" -gt 1 ]; then exit "$code"; fi
+```
+
+> **Warning**: the values of `parameters.prop` are printed in clear, including in CI logs and in `project.diff`. Use `inco status` in CI if they are sensitive.
+
 ## Compare an artifact with the tenant
 
 ```inco artifacts status <id> [--path <folder>] [--version active|x.x.x]```

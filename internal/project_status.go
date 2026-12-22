@@ -31,38 +31,55 @@ type EntryStatus struct {
 // tenant at its version. The error is only returned when authentication fails;
 // a failure on one artifact is reported in its EntryStatus.
 func ProjectStatus(client IArtifactDownloader, rootDir string, artifacts []Artifact) ([]EntryStatus, error) {
-	if err := client.RequestToken(); err != nil {
-		return nil, fmt.Errorf("RequestToken: %w", err)
-	}
 	entries := make([]EntryStatus, 0, len(artifacts))
-	for _, artifact := range artifacts {
-		entry := EntryStatus{Artifact: artifact, Dir: ArtifactDir(rootDir, artifact)}
-		entry.State, entry.Err = compareEntry(client, entry.Dir, artifact)
+	err := CompareProject(client, rootDir, artifacts, func(entry EntryStatus, _ ArtifactContents) {
 		entries = append(entries, entry)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return entries, nil
 }
 
-func compareEntry(client IArtifactDownloader, dir string, artifact Artifact) (EntryState, error) {
+// CompareProject authenticates once, then compares each artifact with the
+// tenant at its version and calls visit with the result, in order. The
+// contents are only set for IDENTICAL and DIFFERENT entries. The error is only
+// returned when authentication fails, and then visit is never called.
+func CompareProject(client IArtifactDownloader, rootDir string, artifacts []Artifact, visit func(EntryStatus, ArtifactContents)) error {
+	if err := client.RequestToken(); err != nil {
+		return fmt.Errorf("RequestToken: %w", err)
+	}
+	for _, artifact := range artifacts {
+		entry := EntryStatus{Artifact: artifact, Dir: ArtifactDir(rootDir, artifact)}
+		var contents ArtifactContents
+		entry.State, contents, entry.Err = compareEntry(client, entry.Dir, artifact)
+		visit(entry, contents)
+	}
+	return nil
+}
+
+func compareEntry(client IArtifactDownloader, dir string, artifact Artifact) (EntryState, ArtifactContents, error) {
 	if err := artifact.Validate(); err != nil {
-		return StateError, err
+		return StateError, ArtifactContents{}, err
 	}
 	// The local folder is read first, so that a missing folder costs no request.
 	local, err := readLocalContent(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return StateMissing, nil
+		return StateMissing, ArtifactContents{}, nil
 	}
 	if err != nil {
-		return StateError, err
+		return StateError, ArtifactContents{}, err
 	}
-	remote, err := downloadContent(client, StatusTarget{ID: artifact.ID, Version: artifact.Version})
+	target := StatusTarget{ID: artifact.ID, Version: artifact.Version, Dir: dir}
+	remote, err := downloadContent(client, target)
 	if err != nil {
-		return StateError, err
+		return StateError, ArtifactContents{}, err
 	}
+	contents := ArtifactContents{Target: target, Local: local, Remote: remote}
 	if fingerprintContent(local) != fingerprintContent(remote) {
-		return StateDifferent, nil
+		return StateDifferent, contents, nil
 	}
-	return StateIdentical, nil
+	return StateIdentical, contents, nil
 }
 
 // RenderProjectStatus writes one aligned line per entry: the state, the ID, the

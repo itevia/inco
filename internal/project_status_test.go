@@ -87,6 +87,49 @@ func TestProjectStatus(t *testing.T) {
 	})
 }
 
+func TestCompareProject(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, packagesDir, "pkg", "a")
+	writeFiles(t, dir, map[string]string{"s.groovy": "new"})
+	client := &downloaderMock{
+		contents: map[string][]byte{"a": buildZip(t, map[string]string{"s.groovy": "old"})},
+		errors:   map[string]error{"b": ErrUnexpectedStatusCode},
+	}
+	writeFiles(t, filepath.Join(root, packagesDir, "pkg", "b"), map[string]string{"s.groovy": "new"})
+	type visited struct {
+		entry    EntryStatus
+		contents ArtifactContents
+	}
+	var got []visited
+	err := CompareProject(client, root, []Artifact{
+		{ID: "a", Package: "pkg", Version: "1.0.3"},
+		{ID: "b", Package: "pkg", Version: "active"},
+		{ID: "missing", Package: "pkg", Version: "active"},
+	}, func(entry EntryStatus, contents ArtifactContents) {
+		got = append(got, visited{entry, contents})
+	})
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+
+	require.Equal(t, StateDifferent, got[0].entry.State)
+	require.Equal(t, StatusTarget{ID: "a", Version: "1.0.3", Dir: dir}, got[0].contents.Target)
+	require.Equal(t, map[string][]byte{"s.groovy": []byte("new")}, got[0].contents.Local)
+	require.Equal(t, map[string][]byte{"s.groovy": []byte("old")}, got[0].contents.Remote)
+
+	require.Equal(t, StateError, got[1].entry.State)
+	require.Equal(t, ArtifactContents{}, got[1].contents)
+	require.Equal(t, StateMissing, got[2].entry.State)
+	require.Equal(t, ArtifactContents{}, got[2].contents)
+
+	t.Run("FailingRequestToken", func(t *testing.T) {
+		called := false
+		err := CompareProject(&downloaderMock{requestTokenError: ErrUnexpectedStatusCode}, root, []Artifact{{ID: "a", Package: "pkg", Version: "active"}},
+			func(EntryStatus, ArtifactContents) { called = true })
+		require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+		require.False(t, called)
+	})
+}
+
 func TestRenderProjectStatus(t *testing.T) {
 	entries := []EntryStatus{
 		{Artifact: Artifact{ID: "A", Version: "active"}, Dir: "packages/P/A", State: StateIdentical},
