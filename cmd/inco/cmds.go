@@ -306,6 +306,29 @@ func runArtifactsList(packages, types []string, asJSON bool) error {
 	return err
 }
 
+// runArtifactsInspect prints the designtime information of the iFlow id.
+func runArtifactsInspect(id, version string, withResources, asJSON bool) error {
+	config, clientID, clientSecret, err := loadInventoryConfig()
+	if err != nil {
+		return err
+	}
+	version, err = internal.ResolveInspectVersion(config.Artifacts, id, version)
+	if err != nil {
+		return err
+	}
+	client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL, clientID, clientSecret)
+	inspection, err := internal.InspectArtifact(client, id, version, withResources)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderInspection(inspection, &out, asJSON); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
 // loadArtifact reads the local and tenant contents of the iFlow id.
 func loadArtifact(id, path, version string) (internal.ArtifactContents, error) {
 	config, clientID, clientSecret, err := loadInventoryConfig()

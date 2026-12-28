@@ -354,7 +354,7 @@ func setParameters(client IE2EDeployer, id string, parameters map[string]string)
 	if len(parameters) == 0 {
 		return nil
 	}
-	configurations, err := client.ListConfigurations(id)
+	configurations, err := client.ListConfigurations(id, activeVersion)
 	if err != nil {
 		return fmt.Errorf("reading parameters of %s: %w", id, err)
 	}

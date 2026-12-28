@@ -129,11 +129,19 @@ These two commands do not need an `inco.yaml`. They read `url` and `tokenURL` fr
 
 The output is sorted (packages by ID, artifacts by package, type, then ID), so two runs on an unchanged tenant print the same output. Only the result goes to stdout. If any request fails, for example on an unknown package or a type the credentials cannot read, the command prints nothing on stdout and exits with an error that names the package and the type.
 
-`--json` prints a JSON array instead of the table, for scripts:
+`--json` prints a JSON array instead of the table, for scripts. Like every `--json` output of inco, it is indented with two spaces; `jq -c` gives one line back:
 
 ```bash
 inco artifacts list --packages ItePayments --type iflow --json
-# [{"packageId":"ItePayments","type":"iflow","id":"Payment_Inbound","name":"Payment Inbound","version":"1.0.7"}]
+# [
+#   {
+#     "packageId": "ItePayments",
+#     "type": "iflow",
+#     "id": "Payment_Inbound",
+#     "name": "Payment Inbound",
+#     "version": "1.0.7"
+#   }
+# ]
 
 inco artifacts list --json | jq 'group_by(.type) | map({type: .[0].type, count: length})'
 ```
@@ -281,6 +289,39 @@ modified     src/main/resources/script/a.groovy
 - The output is colored in a terminal. Set `NO_COLOR=1` to disable colors.
 
 > **Warning**: the values of `parameters.prop` are printed in clear, including in CI logs. Use `inco artifacts status` in CI if they are sensitive.
+
+## Inspect an artifact on the tenant
+
+```inco artifacts inspect <id> [--version active|x.x.x] [--resources] [--json]```
+
+This command shows what the tenant knows about an iFlow at design time: the real version behind `active`, its package, who created and last changed it and when, and its externalized parameters with the values configured on the tenant. It is read-only and needs no local folder.
+
+```
+$ inco artifacts inspect Payment_Inbound
+ID           Payment_Inbound
+Version      1.0.7 (active)
+Package      ItePayments
+Name         Payment Inbound
+Description  
+Sender       
+Receiver     
+Created      2026-11-02T08:15:00Z by someone@example.com
+Modified     2026-12-15T10:06:03Z by sb-technical-user
+
+PARAMETER       TYPE         VALUE
+SAP_ProfileId   xsd:string   iflmap
+endpoint        xsd:string   /payments
+```
+
+- The version is the one of `--version`, otherwise the `version` of the `inco.yaml` entry with that ID, otherwise `active`. `(active)` follows the real version number when `active` was inspected.
+- Dates are in UTC. After an `inco push`, the modifier is the technical user of the API credentials.
+- Parameters are sorted by key and include those added by the tenant, such as `SAP_ProfileId`.
+- `--resources` adds the list of the iFlow's files (scripts, mappings, WSDL, XSD) with their type and size, without downloading them. It costs one more request to the tenant.
+- `--json` prints one JSON object, indented with two spaces. Its `resources` key is only present with `--resources`.
+- The tenant settings are read as for `inco artifacts list`: `inco.yaml` is optional.
+- On any error, such as an iFlow or version that the tenant does not find, nothing is printed on stdout and the exit code is 1.
+
+> **Warning**: parameter values are printed in clear, including in CI logs. They may hold credentials or internal addresses.
 
 ## Pull artifacts
 
