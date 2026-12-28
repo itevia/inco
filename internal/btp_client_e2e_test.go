@@ -172,13 +172,14 @@ func TestBTPClientDeployArtifact(t *testing.T) {
 }
 
 func TestBTPClientRuntimeArtifact(t *testing.T) {
-	started := `{"d":{"__metadata":{},"Id":"MyIflow_E2E","Version":"1.0.0","DeployedOn":"2026-12-04T13:29:44.114","Status":"STARTED","ErrorInformation":{"__deferred":{}}}}`
+	started := `{"d":{"__metadata":{},"Id":"MyIflow_E2E","Version":"1.0.0","Name":"My iFlow E2E","Type":"INTEGRATION_FLOW","DeployedBy":"someone","DeployedOn":"2026-12-04T13:29:44.114","Status":"STARTED","ErrorInformation":{"__deferred":{}}}}`
 	notFound := `<?xml version="1.0" encoding="UTF-8"?><error><code>Not Found</code></error>`
 	client, hc := newE2EClient(response(http.StatusOK, started), response(http.StatusNotFound, notFound), response(http.StatusInternalServerError, `boom`))
 	runtime, found, err := client.RuntimeArtifact("MyIflow_E2E")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, RuntimeArtifact{Status: "STARTED", DeployedOn: "2026-12-04T13:29:44.114"}, runtime)
+	require.Equal(t, RuntimeArtifact{ID: "MyIflow_E2E", Version: "1.0.0", Name: "My iFlow E2E", Type: "INTEGRATION_FLOW",
+		Status: "STARTED", DeployedBy: "someone", DeployedOn: "2026-12-04T13:29:44.114"}, runtime)
 	require.Equal(t, http.MethodGet, hc.requests[0].Method)
 	require.Equal(t, "/api/v1/IntegrationRuntimeArtifacts('MyIflow_E2E')", hc.requests[0].URL.RequestURI())
 
@@ -188,6 +189,17 @@ func TestBTPClientRuntimeArtifact(t *testing.T) {
 
 	_, _, err = client.RuntimeArtifact("MyIflow_E2E")
 	require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+
+	client, hc = newE2EClient(response(http.StatusNotFound, notFound), response(http.StatusNoContent, ``), response(http.StatusOK, `{"d":{"results":[]}}`))
+	_, _, err = client.RuntimeArtifact("It's")
+	require.NoError(t, err)
+	_, err = client.RuntimeErrorInformation("It's")
+	require.NoError(t, err)
+	_, err = client.ServiceEndpoints("It's")
+	require.NoError(t, err)
+	require.Equal(t, "/api/v1/IntegrationRuntimeArtifacts('It%27%27s')", hc.requests[0].URL.RequestURI())
+	require.Equal(t, "/api/v1/IntegrationRuntimeArtifacts('It%27%27s')/ErrorInformation/$value", hc.requests[1].URL.RequestURI())
+	require.Equal(t, "/api/v1/ServiceEndpoints?$filter=Name%20eq%20'It%27%27s'&$expand=EntryPoints", hc.requests[2].URL.RequestURI())
 }
 
 func TestBTPClientRuntimeErrorInformation(t *testing.T) {
@@ -216,14 +228,41 @@ func TestParseRuntimeError(t *testing.T) {
 		"siblings at the deepest level are all kept, after the message text")
 }
 
+func TestParseRuntimeErrorTruncatedTree(t *testing.T) {
+	body := func(messageText string, trees ...string) []byte {
+		data, err := json.Marshal(map[string]any{
+			"message":   map[string]string{"subsystemName": "CONTENT", "messageId": "InstanceError", "messageText": messageText},
+			"parameter": trees,
+		})
+		require.NoError(t, err)
+		return data
+	}
+	// Shape captured on a tenant: the tree is cut inside the outer parameters.
+	captured := `{"message":"POLL_FAILED","childMessageInstances":[{"message":"EXCEPTION","childMessageInstances":[{"message":"CAUSE","childMessageInstances":[{"message":"CAUSE","parameters":["java.lang.IllegalStateException: Authentication failed: authentication server returned 401"]}],"parameters":["java.lang.IllegalStateException: Token read failed: "]}],"parameters":["javax.jms.JMSException: Token read failed: "]}],"parameters":["amqpwss://broker.example: ... [truncated]`
+	require.Equal(t, "java.lang.IllegalStateException: Authentication failed: authentication server returned 401 (truncated by the tenant)",
+		parseRuntimeError(body("", captured)))
+
+	require.Equal(t, "a (truncated by the tenant); b (truncated by the tenant)",
+		parseRuntimeError(body("", `{"childMessageInstances":[{"parameters":["a","b"]}],"parameters":["top ... [trunc`)),
+		"every string of the deepest parameters is kept")
+	require.Equal(t, "Deployment failed; top (truncated by the tenant)",
+		parseRuntimeError(body("Deployment failed", `{"message":"x","parameters":["top"],"childMessageInstances":[{"message":"cut`)),
+		"the deepest readable parameters are kept when deeper ones are cut, after the message text")
+	truncated := `{"message":"EXCEPTION","childMessageInstances":[{"message":"CA`
+	require.Equal(t, truncated, parseRuntimeError(body("", truncated)), "a truncated tree without readable parameters is kept as is")
+}
+
 func TestBTPClientServiceEndpoints(t *testing.T) {
 	body := `{"d":{"results":[
-		{"Name":"MyIflow_E2E","Id":"MyIflow_E2E$endpointAddress=apispike","EntryPoints":{"results":[{"Name":"MyIflow_E2E","Url":"https://rt.example/http/api/spike","Type":"PROD"}]}},
-		{"Name":"MyIflow_E2E","Id":"MyIflow_E2E$endpointAddress=S4","EntryPoints":{"results":[{"Url":"https://rt.example/cxf/S4"}]}}]}}`
+		{"Name":"MyIflow_E2E","Id":"MyIflow_E2E$endpointAddress=apispike","Protocol":"REST","EntryPoints":{"results":[{"Name":"MyIflow_E2E","Url":"https://rt.example/http/api/spike","Type":"PROD"}]}},
+		{"Name":"MyIflow_E2E","Id":"MyIflow_E2E$endpointAddress=S4","Protocol":"SOAP","EntryPoints":{"results":[{"Url":"https://rt.example/cxf/S4"}]}}]}}`
 	client, hc := newE2EClient(response(http.StatusOK, body), response(http.StatusOK, `{"d":{"results":[]}}`), response(http.StatusBadRequest, `bad filter`))
 	urls, err := client.ServiceEndpoints("MyIflow_E2E")
 	require.NoError(t, err)
-	require.Equal(t, []string{"https://rt.example/http/api/spike", "https://rt.example/cxf/S4"}, urls)
+	require.Equal(t, []EntryPoint{
+		{Protocol: "REST", URL: "https://rt.example/http/api/spike"},
+		{Protocol: "SOAP", URL: "https://rt.example/cxf/S4"},
+	}, urls)
 	require.Equal(t, "/api/v1/ServiceEndpoints?$filter=Name%20eq%20'MyIflow_E2E'&$expand=EntryPoints", hc.requests[0].URL.RequestURI())
 
 	urls, err = client.ServiceEndpoints("MyIflow_E2E")

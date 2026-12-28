@@ -273,7 +273,7 @@ type IE2EDeployer interface {
 	DeployArtifact(id string) error
 	RuntimeArtifact(id string) (RuntimeArtifact, bool, error)
 	RuntimeErrorInformation(id string) (string, error)
-	ServiceEndpoints(id string) ([]string, error)
+	ServiceEndpoints(id string) ([]EntryPoint, error)
 }
 
 var _ IE2EDeployer = (*BTPClient)(nil)
@@ -285,11 +285,24 @@ type Configuration struct {
 	DataType string `json:"DataType"`
 }
 
-// RuntimeArtifact is the deployment state of an iFlow. DeployedOn changes on
-// every deployment and is compared as is, never parsed.
+// RuntimeArtifact is the deployment state of an artifact. DeployedOn changes
+// on every deployment: e2e deploy compares it as is, and the tenant gives it
+// in UTC without zone.
 type RuntimeArtifact struct {
+	ID         string `json:"Id"`
+	Version    string `json:"Version"`
+	Name       string `json:"Name"`
+	Type       string `json:"Type"`
 	Status     string `json:"Status"`
+	DeployedBy string `json:"DeployedBy"`
 	DeployedOn string `json:"DeployedOn"`
+}
+
+// EntryPoint is an address at which a deployed artifact receives messages,
+// with the protocol of its endpoint (SOAP, REST, ...).
+type EntryPoint struct {
+	Protocol string
+	URL      string
 }
 
 // ArtifactExists reports whether the designtime artifact id exists (404 means it does not).
@@ -461,7 +474,7 @@ func (c *BTPClient) DeployArtifact(id string) error {
 
 // RuntimeArtifact returns the deployment state of id, and false if it is not deployed (404).
 func (c *BTPClient) RuntimeArtifact(id string) (RuntimeArtifact, bool, error) {
-	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(runtimeArtifactURL, c.apiURL, id), nil)
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(runtimeArtifactURL, c.apiURL, odataKey(id)), nil)
 	if err != nil {
 		return RuntimeArtifact{}, false, err
 	}
@@ -482,7 +495,7 @@ func (c *BTPClient) RuntimeArtifact(id string) (RuntimeArtifact, bool, error) {
 
 // RuntimeErrorInformation returns the deployment error of id as text, or "" if there is none.
 func (c *BTPClient) RuntimeErrorInformation(id string) (string, error) {
-	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(runtimeErrorInfoURL, c.apiURL, id), nil)
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(runtimeErrorInfoURL, c.apiURL, odataKey(id)), nil)
 	if err != nil {
 		return "", err
 	}
@@ -495,9 +508,9 @@ func (c *BTPClient) RuntimeErrorInformation(id string) (string, error) {
 	return "", unexpectedStatus(status, body)
 }
 
-// ServiceEndpoints returns the URLs of every entry point of the deployed iFlow id.
-func (c *BTPClient) ServiceEndpoints(id string) ([]string, error) {
-	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(serviceEndpointsURL, c.apiURL, url.PathEscape(id)), nil)
+// ServiceEndpoints returns every entry point of the deployed artifact id.
+func (c *BTPClient) ServiceEndpoints(id string) ([]EntryPoint, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(serviceEndpointsURL, c.apiURL, odataKey(id)), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -507,6 +520,7 @@ func (c *BTPClient) ServiceEndpoints(id string) ([]string, error) {
 	var response struct {
 		D struct {
 			Results []struct {
+				Protocol    string `json:"Protocol"`
 				EntryPoints struct {
 					Results []struct {
 						URL string `json:"Url"`
@@ -518,13 +532,13 @@ func (c *BTPClient) ServiceEndpoints(id string) ([]string, error) {
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("reading service endpoints of %s: %w", id, err)
 	}
-	urls := []string{}
+	entryPoints := []EntryPoint{}
 	for _, endpoint := range response.D.Results {
 		for _, entryPoint := range endpoint.EntryPoints.Results {
-			urls = append(urls, entryPoint.URL)
+			entryPoints = append(entryPoints, EntryPoint{Protocol: endpoint.Protocol, URL: entryPoint.URL})
 		}
 	}
-	return urls, nil
+	return entryPoints, nil
 }
 
 // expect sends the request and fails unless the status is one of ok.
@@ -621,7 +635,14 @@ func parseRuntimeError(body []byte) string {
 	for _, parameter := range info.Parameter {
 		var tree runtimeMessage
 		if err := json.Unmarshal([]byte(parameter), &tree); err != nil {
-			causes = append(causes, parameter)
+			truncated := truncatedTreeCauses(parameter)
+			if len(truncated) == 0 {
+				causes = append(causes, parameter)
+				continue
+			}
+			for _, cause := range truncated {
+				causes = append(causes, cause+truncatedSuffix)
+			}
 			continue
 		}
 		_, deepest := deepestParameters(tree, 0)
@@ -637,6 +658,71 @@ func parseRuntimeError(body []byte) string {
 		causes = causes[:runtimeErrorMaxMessages]
 	}
 	return strings.Join(causes, "; ")
+}
+
+// truncatedSuffix marks a cause read from a message tree cut by the tenant.
+const truncatedSuffix = " (truncated by the tenant)"
+
+// truncatedTreeCauses reads a message tree that is not valid JSON, usually
+// because the tenant cut it, token by token until the first error. It returns
+// the strings of the "parameters" arrays found at the deepest object depth.
+func truncatedTreeCauses(tree string) []string {
+	decoder := json.NewDecoder(strings.NewReader(tree))
+	depth, bestDepth := 0, -1
+	var best []string
+	// key is the last object key read, and inParameters the depth of the
+	// "parameters" array being read (-1 when outside one).
+	key, inParameters, expectKey := "", -1, false
+	var stack []json.Delim
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return best
+		}
+		switch v := token.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				depth++
+				stack = append(stack, v)
+				expectKey = true
+				continue
+			case '[':
+				if key == "parameters" && len(stack) > 0 && stack[len(stack)-1] == '{' {
+					inParameters = depth
+				}
+				stack = append(stack, v)
+			case '}', ']':
+				if v == '}' {
+					depth--
+				}
+				if v == ']' && inParameters >= 0 && len(stack) > 0 && stack[len(stack)-1] == '[' {
+					inParameters = -1
+				}
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+			}
+		case string:
+			if expectKey && len(stack) > 0 && stack[len(stack)-1] == '{' {
+				key = v
+				expectKey = false
+				continue
+			}
+			if inParameters >= 0 && len(stack) > 0 && stack[len(stack)-1] == '[' {
+				switch {
+				case inParameters > bestDepth:
+					bestDepth, best = inParameters, []string{v}
+				case inParameters == bestDepth:
+					best = append(best, v)
+				}
+			}
+		}
+		// After a value inside an object, the next string is a key.
+		if len(stack) > 0 && stack[len(stack)-1] == '{' {
+			expectKey = true
+		}
+	}
 }
 
 // deepestParameters returns the parameters of the deepest nodes that have some, and their depth.

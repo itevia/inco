@@ -409,7 +409,11 @@ func waitForEndpoints(client IE2EDeployer, id string) ([]string, error) {
 			return nil, fmt.Errorf("reading endpoints of %s: %w", id, err)
 		}
 		if len(endpoints) > 0 || !time.Now().Before(deadline) {
-			return endpoints, nil
+			urls := make([]string, 0, len(endpoints))
+			for _, endpoint := range endpoints {
+				urls = append(urls, endpoint.URL)
+			}
+			return urls, nil
 		}
 		time.Sleep(pollInterval)
 	}

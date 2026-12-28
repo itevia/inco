@@ -139,6 +139,23 @@ func main() {
 							return runArtifactsInspect(cmd.Args().First(), cmd.String("version"), cmd.Bool("resources"), cmd.Bool("json"))
 						},
 					},
+					{
+						Name:      "runtime",
+						Usage:     "show the runtime state of a deployed artifact: status, deployed version, error, entry points, and for an iFlow whether its draft changed since",
+						ArgsUsage: "<id>",
+						Flags: []cli.Flag{
+							&cli.BoolFlag{
+								Name:  "json",
+								Usage: "print a JSON object instead of text",
+							},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return fmt.Errorf("inco artifacts runtime takes exactly one artifact ID")
+							}
+							return runArtifactsRuntime(cmd.Args().First(), cmd.Bool("json"))
+						},
+					},
 				},
 			},
 		},

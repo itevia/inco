@@ -118,16 +118,17 @@ func (f *fakeTenant) RuntimeErrorInformation(id string) (string, error) {
 	return f.errorInfo[id], nil
 }
 
-func (f *fakeTenant) ServiceEndpoints(id string) ([]string, error) {
+func (f *fakeTenant) ServiceEndpoints(id string) ([]EntryPoint, error) {
 	f.calls = append(f.calls, "endpoints "+id)
 	if f.endpointsDelay[id] > 0 {
 		f.endpointsDelay[id]--
-		return []string{}, nil
+		return []EntryPoint{}, nil
 	}
-	if urls, ok := f.endpoints[id]; ok {
-		return urls, nil
+	entryPoints := []EntryPoint{}
+	for _, url := range f.endpoints[id] {
+		entryPoints = append(entryPoints, EntryPoint{Protocol: "REST", URL: url})
 	}
-	return []string{}, nil
+	return entryPoints, nil
 }
 
 // callsMatching returns the recorded calls that start with prefix.

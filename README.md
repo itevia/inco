@@ -323,6 +323,36 @@ endpoint        xsd:string   /payments
 
 > **Warning**: parameter values are printed in clear, including in CI logs. They may hold credentials or internal addresses.
 
+## Show the runtime state of an artifact
+
+```inco artifacts runtime <id> [--json]```
+
+This command shows what runs on the tenant for a deployed artifact: its status, the deployed version, who deployed it and when, its deployment error, and its entry points. It works for every deployed type: iFlows, script collections, value mappings, message mappings, and so on. It is read-only and needs no local folder.
+
+```
+$ inco artifacts runtime Payment_Inbound
+ID        Payment_Inbound
+Name      Payment Inbound
+Type      INTEGRATION_FLOW
+Status    STARTED
+Version   1.0.7
+Deployed  2026-12-10T19:57:16Z by someone@example.com
+Draft     modified since deployment, 2026-12-15T10:06:03Z by sb-technical-user
+
+PROTOCOL   URL
+SOAP       https://<runtime host>/cxf/payments
+```
+
+- `Status` is the tenant's value: `STARTED`, `STARTING` or `ERROR`. An artifact that is not deployed shows `Status  NOT DEPLOYED`.
+- For an iFlow, `Draft` compares the active draft with the deployment. `modified since deployment` means that the draft was saved after the deployment, for example by an `inco push`, so what runs may differ from the draft even when the version numbers are the same. The comparison uses dates, not content: a push of identical content also counts as modified. Other types have no `Draft` line.
+- On `ERROR`, the `Error` line gives the cause of the deployment failure. When the tenant cuts its error message, the cause is read from what remains and ends with `(truncated by the tenant)`.
+- Dates are in UTC.
+- `--json` prints one JSON object, indented with two spaces. `error` is only present on `ERROR`, and `draft` only for iFlows. An artifact that is not deployed gives `{"id": "<id>", "status": "NOT_DEPLOYED"}`.
+- The exit code is 0 whenever the state could be read, including `ERROR` and not deployed. A script checks the state from the JSON, for example `inco artifacts runtime Payment_Inbound --json | jq -e '.status == "STARTED"'`. On a failed request, nothing is printed on stdout and the exit code is 1.
+- The tenant settings are read as for `inco artifacts list`: `inco.yaml` is optional.
+
+> **Warning**: entry point URLs and error messages are printed as the tenant gives them, including in CI logs. They may hold internal host names.
+
 ## Pull artifacts
 
 ```inco pull```
