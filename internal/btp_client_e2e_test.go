@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -129,7 +130,7 @@ func TestBTPClientListConfigurations(t *testing.T) {
 		{"__metadata":{},"ParameterKey":"entrypoint_address","ParameterValue":"/api/mock1","DataType":"xsd:string","Description":null},
 		{"ParameterKey":"timeout","ParameterValue":"30","DataType":"xsd:integer"}]}}`
 	client, hc := newE2EClient(response(http.StatusOK, body), response(http.StatusNotFound, `not found`), response(http.StatusOK, `not json`))
-	configurations, err := client.ListConfigurations("MyIflow_E2E")
+	configurations, err := client.ListConfigurations("MyIflow_E2E", "active")
 	require.NoError(t, err)
 	require.Equal(t, []Configuration{
 		{Key: "entrypoint_address", Value: "/api/mock1", DataType: "xsd:string"},
@@ -137,9 +138,9 @@ func TestBTPClientListConfigurations(t *testing.T) {
 	}, configurations)
 	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='MyIflow_E2E',Version='active')/Configurations", hc.requests[0].URL.RequestURI())
 
-	_, err = client.ListConfigurations("MyIflow_E2E")
+	_, err = client.ListConfigurations("MyIflow_E2E", "active")
 	require.ErrorIs(t, err, ErrUnexpectedStatusCode)
-	_, err = client.ListConfigurations("MyIflow_E2E")
+	_, err = client.ListConfigurations("MyIflow_E2E", "active")
 	require.Error(t, err)
 }
 
@@ -232,4 +233,57 @@ func TestBTPClientServiceEndpoints(t *testing.T) {
 
 	_, err = client.ServiceEndpoints("MyIflow_E2E")
 	require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+}
+
+func TestBTPClientDesigntimeArtifact(t *testing.T) {
+	body := `{"d":{"__metadata":{"type":"com.sap.hci.api.IntegrationDesigntimeArtifact"},
+		"Id":"MyIflow","Version":"1.0.1","PackageId":"MyPackage","Name":"My iFlow","Description":"",
+		"Sender":"","Receiver":"","CreatedBy":"someone@example.com","CreatedAt":"1796836021430",
+		"ModifiedBy":"sb-technical-user","ModifiedAt":"1797329163890","ArtifactContent":null,"Comment":null,
+		"Configurations":{"__deferred":{"uri":"x"}},"Resources":{"__deferred":{"uri":"x"}}}}`
+	client, hc := newE2EClient(response(http.StatusOK, body), response(http.StatusOK, `{"d":{"Id":"X","Version":"1.0.0","Description":null,"CreatedAt":null}}`),
+		response(http.StatusNotFound, `not found`), response(http.StatusBadGateway, `down`))
+
+	info, found, err := client.DesigntimeArtifact("MyIflow", "active")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, DesigntimeInfo{
+		ID: "MyIflow", Version: "1.0.1", PackageID: "MyPackage", Name: "My iFlow",
+		CreatedBy: "someone@example.com", CreatedAt: time.UnixMilli(1796836021430).UTC(),
+		ModifiedBy: "sb-technical-user", ModifiedAt: time.UnixMilli(1797329163890).UTC(),
+	}, info)
+	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='MyIflow',Version='active')", hc.requests[0].URL.RequestURI())
+
+	info, found, err = client.DesigntimeArtifact("It's", "1.0.0")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Empty(t, info.Description)
+	require.True(t, info.CreatedAt.IsZero())
+	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='It%27%27s',Version='1.0.0')", hc.requests[1].URL.RequestURI())
+
+	_, found, err = client.DesigntimeArtifact("Unknown", "active")
+	require.NoError(t, err)
+	require.False(t, found)
+
+	_, _, err = client.DesigntimeArtifact("MyIflow", "active")
+	require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+}
+
+func TestBTPClientListResources(t *testing.T) {
+	body := `{"d":{"results":[
+		{"__metadata":{},"Name":"mapping.xsl","ResourceType":"xslt","ReferencedResourceType":null,"ResourceSize":"4044","ResourceSizeUnit":"Bytes","ResourceContent":null},
+		{"Name":"Proxy.wsdl","ResourceType":"wsdl","ReferencedResourceType":"wsdl","ResourceSize":"37614","ResourceSizeUnit":"Bytes"}]}}`
+	client, hc := newE2EClient(response(http.StatusOK, body), response(http.StatusNotFound, `not found`), response(http.StatusOK, `not json`))
+	resources, err := client.ListResources("MyIflow", "1.0.3")
+	require.NoError(t, err)
+	require.Equal(t, []Resource{
+		{Name: "mapping.xsl", Type: "xslt", Size: "4044", SizeUnit: "Bytes"},
+		{Name: "Proxy.wsdl", Type: "wsdl", ReferencedType: "wsdl", Size: "37614", SizeUnit: "Bytes"},
+	}, resources)
+	require.Equal(t, "/api/v1/IntegrationDesigntimeArtifacts(Id='MyIflow',Version='1.0.3')/Resources", hc.requests[0].URL.RequestURI())
+
+	_, err = client.ListResources("MyIflow", "active")
+	require.ErrorIs(t, err, ErrUnexpectedStatusCode)
+	_, err = client.ListResources("MyIflow", "active")
+	require.Error(t, err)
 }

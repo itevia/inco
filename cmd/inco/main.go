@@ -114,6 +114,31 @@ func main() {
 					},
 					compareCommand("status", "list the files of an iFlow that differ from the tenant", runArtifactsStatus),
 					compareCommand("diff", "show the lines of an iFlow that differ from the tenant: - tenant, + local", runArtifactsDiff),
+					{
+						Name:      "inspect",
+						Usage:     "show the designtime information of an iFlow on the tenant: version, package, authors and dates, externalized parameters",
+						ArgsUsage: "<id>",
+						Flags: []cli.Flag{
+							&cli.StringFlag{
+								Name:  "version",
+								Usage: "tenant version to inspect: active or x.x.x (default: version of the inco.yaml entry, otherwise active)",
+							},
+							&cli.BoolFlag{
+								Name:  "resources",
+								Usage: "also list the resources of the iFlow (one more request to the tenant)",
+							},
+							&cli.BoolFlag{
+								Name:  "json",
+								Usage: "print a JSON object instead of text",
+							},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return fmt.Errorf("inco artifacts inspect takes exactly one artifact ID")
+							}
+							return runArtifactsInspect(cmd.Args().First(), cmd.String("version"), cmd.Bool("resources"), cmd.Bool("json"))
+						},
+					},
 				},
 			},
 		},

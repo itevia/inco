@@ -245,7 +245,9 @@ func buildUpdateArtifactRequest(apiURL string, artifact Artifact, name string, c
 const (
 	designtimeArtifactURL   = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')"
 	createArtifactURL       = "%s/api/v1/IntegrationDesigntimeArtifacts"
-	configurationsURL       = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')/Configurations"
+	configurationsURL       = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/Configurations"
+	designtimeVersionURL    = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')"
+	resourcesURL            = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='%s')/Resources"
 	setConfigurationURL     = "%s/api/v1/IntegrationDesigntimeArtifacts(Id='%s',Version='active')/$links/Configurations('%s')"
 	deployArtifactURL       = "%s/api/v1/DeployIntegrationDesigntimeArtifact?Id='%s'&Version='active'"
 	runtimeArtifactURL      = "%s/api/v1/IntegrationRuntimeArtifacts('%s')"
@@ -266,7 +268,7 @@ type IE2EDeployer interface {
 	ArtifactExists(id string) (bool, error)
 	CreateArtifact(id, name, packageID string, content []byte) error
 	UploadArtifact(artifact Artifact, name string, content []byte) error
-	ListConfigurations(id string) ([]Configuration, error)
+	ListConfigurations(id, version string) ([]Configuration, error)
 	SetConfiguration(id string, configuration Configuration) error
 	DeployArtifact(id string) error
 	RuntimeArtifact(id string) (RuntimeArtifact, bool, error)
@@ -319,9 +321,9 @@ func (c *BTPClient) CreateArtifact(id, name, packageID string, content []byte) e
 	return c.expect(true, http.MethodPost, fmt.Sprintf(createArtifactURL, c.apiURL), payload, http.StatusCreated, http.StatusOK)
 }
 
-// ListConfigurations returns the externalized parameters of the draft of id.
-func (c *BTPClient) ListConfigurations(id string) ([]Configuration, error) {
-	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(configurationsURL, c.apiURL, id), nil)
+// ListConfigurations returns the externalized parameters of id at version.
+func (c *BTPClient) ListConfigurations(id, version string) ([]Configuration, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(configurationsURL, c.apiURL, odataKey(id), odataKey(version)), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +337,105 @@ func (c *BTPClient) ListConfigurations(id string) ([]Configuration, error) {
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("reading configurations of %s: %w", id, err)
+	}
+	return response.D.Results, nil
+}
+
+// odataKey escapes a value placed between quotes in an OData key: quotes are
+// doubled, then the value is escaped for a URL path.
+func odataKey(value string) string {
+	return url.PathEscape(strings.ReplaceAll(value, "'", "''"))
+}
+
+// DesigntimeInfo is the designtime entity of an iFlow at one version.
+type DesigntimeInfo struct {
+	ID          string
+	Version     string
+	PackageID   string
+	Name        string
+	Description string
+	Sender      string
+	Receiver    string
+	CreatedBy   string
+	CreatedAt   time.Time
+	ModifiedBy  string
+	ModifiedAt  time.Time
+}
+
+// Resource is a file of an iFlow as listed by the tenant. Size is kept as the
+// tenant gives it.
+type Resource struct {
+	Name           string `json:"Name"`
+	Type           string `json:"ResourceType"`
+	ReferencedType string `json:"ReferencedResourceType"`
+	Size           string `json:"ResourceSize"`
+	SizeUnit       string `json:"ResourceSizeUnit"`
+}
+
+// DesigntimeArtifact returns the designtime entity of id at version. It
+// reports false when the tenant does not find it.
+func (c *BTPClient) DesigntimeArtifact(id, version string) (DesigntimeInfo, bool, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(designtimeVersionURL, c.apiURL, odataKey(id), odataKey(version)), nil)
+	if err != nil {
+		return DesigntimeInfo{}, false, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return DesigntimeInfo{}, false, nil
+	default:
+		return DesigntimeInfo{}, false, unexpectedStatus(status, body)
+	}
+	var response struct {
+		D struct {
+			ID          string          `json:"Id"`
+			Version     string          `json:"Version"`
+			PackageID   string          `json:"PackageId"`
+			Name        string          `json:"Name"`
+			Description string          `json:"Description"`
+			Sender      string          `json:"Sender"`
+			Receiver    string          `json:"Receiver"`
+			CreatedBy   string          `json:"CreatedBy"`
+			CreatedAt   json.RawMessage `json:"CreatedAt"`
+			ModifiedBy  string          `json:"ModifiedBy"`
+			ModifiedAt  json.RawMessage `json:"ModifiedAt"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return DesigntimeInfo{}, false, fmt.Errorf("reading %s (%s): %w", id, version, err)
+	}
+	d := response.D
+	created, err := parseODataDate(d.CreatedAt)
+	if err != nil {
+		return DesigntimeInfo{}, false, fmt.Errorf("reading creation date of %s: %w", id, err)
+	}
+	modified, err := parseODataDate(d.ModifiedAt)
+	if err != nil {
+		return DesigntimeInfo{}, false, fmt.Errorf("reading modification date of %s: %w", id, err)
+	}
+	return DesigntimeInfo{
+		ID: d.ID, Version: d.Version, PackageID: d.PackageID, Name: d.Name,
+		Description: d.Description, Sender: d.Sender, Receiver: d.Receiver,
+		CreatedBy: d.CreatedBy, CreatedAt: created, ModifiedBy: d.ModifiedBy, ModifiedAt: modified,
+	}, true, nil
+}
+
+// ListResources returns the resources of id at version.
+func (c *BTPClient) ListResources(id, version string) ([]Resource, error) {
+	status, body, err := c.send(false, http.MethodGet, fmt.Sprintf(resourcesURL, c.apiURL, odataKey(id), odataKey(version)), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, unexpectedStatus(status, body)
+	}
+	var response struct {
+		D struct {
+			Results []Resource `json:"results"`
+		} `json:"d"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("reading resources of %s (%s): %w", id, version, err)
 	}
 	return response.D.Results, nil
 }

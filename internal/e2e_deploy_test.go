@@ -84,7 +84,7 @@ func (f *fakeTenant) UploadArtifact(artifact Artifact, name string, content []by
 	return f.uploadErr[artifact.ID]
 }
 
-func (f *fakeTenant) ListConfigurations(id string) ([]Configuration, error) {
+func (f *fakeTenant) ListConfigurations(id, version string) ([]Configuration, error) {
 	f.calls = append(f.calls, "configurations "+id)
 	return f.configurations[id], nil
 }

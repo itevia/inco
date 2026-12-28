@@ -181,9 +181,12 @@ func RenderArtifacts(artifacts []PackageArtifact, w io.Writer, asJSON bool) erro
 	return writeTable(w, []string{"PACKAGE", "TYPE", "ID", "NAME", "VERSION"}, rows)
 }
 
+// writeJSON writes value as JSON indented with two spaces, for people and
+// scripts alike.
 func writeJSON(w io.Writer, value any) error {
 	encoder := json.NewEncoder(w)
 	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
 	return encoder.Encode(value)
 }
 

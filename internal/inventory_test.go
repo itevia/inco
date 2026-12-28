@@ -211,8 +211,21 @@ func TestRenderPackages(t *testing.T) {
 
 	var out bytes.Buffer
 	require.NoError(t, RenderPackages(packages, &out, true))
-	require.Equal(t, `[{"id":"IteOrders","name":"Itevia Orders & Co","version":"1.0.3","modified":""},`+
-		`{"id":"ItePayments","name":"Itevia Payments","version":"1.2.0","modified":"2026-12-01T01:30:00Z"}]`+"\n", out.String())
+	require.Equal(t, `[
+  {
+    "id": "IteOrders",
+    "name": "Itevia Orders & Co",
+    "version": "1.0.3",
+    "modified": ""
+  },
+  {
+    "id": "ItePayments",
+    "name": "Itevia Payments",
+    "version": "1.2.0",
+    "modified": "2026-12-01T01:30:00Z"
+  }
+]
+`, out.String())
 
 	table.Reset()
 	require.NoError(t, RenderPackages(nil, &table, false))
@@ -237,7 +250,16 @@ func TestRenderArtifacts(t *testing.T) {
 
 	var out bytes.Buffer
 	require.NoError(t, RenderArtifacts(artifacts[:1], &out, true))
-	require.Equal(t, `[{"packageId":"ItePayments","type":"iflow","id":"Payment_Inbound","name":"Payment Inbound","version":"1.0.7"}]`+"\n", out.String())
+	require.Equal(t, `[
+  {
+    "packageId": "ItePayments",
+    "type": "iflow",
+    "id": "Payment_Inbound",
+    "name": "Payment Inbound",
+    "version": "1.0.7"
+  }
+]
+`, out.String())
 
 	table.Reset()
 	require.NoError(t, RenderArtifacts(nil, &table, false))
