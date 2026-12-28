@@ -35,11 +35,19 @@ type Inspection struct {
 	Resources        []Resource
 }
 
+// ValidateArtifactID rejects an ID that is empty or contains '/', '\' or '..'.
+func ValidateArtifactID(id string) error {
+	if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		return fmt.Errorf("%w: id %q must not be empty nor contain '/', '\\' or '..'", ErrInvalidArtifact, id)
+	}
+	return nil
+}
+
 // ResolveInspectVersion returns version when set, otherwise the version of the
 // single entry of artifacts with that id, otherwise active.
 func ResolveInspectVersion(artifacts []Artifact, id, version string) (string, error) {
-	if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
-		return "", fmt.Errorf("%w: id %q must not be empty nor contain '/', '\\' or '..'", ErrInvalidArtifact, id)
+	if err := ValidateArtifactID(id); err != nil {
+		return "", err
 	}
 	if version != "" {
 		return version, nil

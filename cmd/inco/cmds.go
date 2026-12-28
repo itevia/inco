@@ -329,6 +329,27 @@ func runArtifactsInspect(id, version string, withResources, asJSON bool) error {
 	return err
 }
 
+// runArtifactsRuntime prints the runtime state of the deployed artifact id.
+func runArtifactsRuntime(id string, asJSON bool) error {
+	if err := internal.ValidateArtifactID(id); err != nil {
+		return err
+	}
+	client, err := newInventoryClient()
+	if err != nil {
+		return err
+	}
+	inspection, err := internal.InspectRuntime(client, id)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderRuntime(inspection, &out, asJSON); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
 // loadArtifact reads the local and tenant contents of the iFlow id.
 func loadArtifact(id, path, version string) (internal.ArtifactContents, error) {
 	config, clientID, clientSecret, err := loadInventoryConfig()
