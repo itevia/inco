@@ -329,6 +329,74 @@ func runArtifactsInspect(id, version string, withResources, asJSON bool) error {
 	return err
 }
 
+// runInit creates the manifest in the current folder. With packages, it
+// declares their iFlows, read from the tenant with the CPI_* variables only,
+// and writes the file only once every request has succeeded.
+func runInit(packagesSet bool, packages []string) error {
+	if _, err := os.Lstat(configPath); err == nil {
+		return fmt.Errorf("%s already exists: inco init only creates a new project", configPath)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	packageIDs := internal.ParsePackageIDs(packages)
+	if packagesSet && len(packageIDs) == 0 {
+		return fmt.Errorf("--packages needs at least one package ID")
+	}
+	iflows := []internal.PackageArtifact{}
+	if len(packageIDs) > 0 {
+		settings := map[string]string{}
+		for _, name := range []string{ENV_CPI_TOKEN_URL, ENV_CPI_API_URL, ENV_CPI_USER, ENV_CPI_PASSWORD} {
+			settings[name] = os.Getenv(name)
+			if settings[name] == "" {
+				return fmt.Errorf("%s is not set: inco init --packages reads the tenant with the CPI_* variables", name)
+			}
+		}
+		client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout},
+			settings[ENV_CPI_TOKEN_URL], settings[ENV_CPI_API_URL], settings[ENV_CPI_USER], settings[ENV_CPI_PASSWORD])
+		var err error
+		if iflows, err = internal.ListPackageIflows(client, packageIDs); err != nil {
+			return err
+		}
+	}
+	content, err := internal.RenderManifest(iflows)
+	if err != nil {
+		return err
+	}
+	if err := writeNewFile(configPath, content); err != nil {
+		return err
+	}
+	if len(packageIDs) == 0 {
+		fmt.Printf("created %s with no artifact\n", configPath)
+		return nil
+	}
+	fmt.Printf("created %s with %d %s from %d %s\n", configPath,
+		len(iflows), plural(len(iflows), "iFlow", "iFlows"), len(packageIDs), plural(len(packageIDs), "package", "packages"))
+	if len(iflows) > 0 {
+		fmt.Println("next: inco pull")
+	}
+	return nil
+}
+
+// writeNewFile writes content to path, which must not exist. A partial file
+// is removed if the write fails.
+func writeNewFile(path string, content []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%s already exists: inco init only creates a new project", path)
+		}
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
 // runArtifactsRuntime prints the runtime state of the deployed artifact id.
 func runArtifactsRuntime(id string, asJSON bool) error {
 	if err := internal.ValidateArtifactID(id); err != nil {

@@ -22,6 +22,22 @@ func main() {
 	cmd := &cli.Command{
 		Commands: []*cli.Command{
 			{
+				Name:  "init",
+				Usage: "create " + configPath + " in the current folder, empty or with the iFlows of tenant packages at version active",
+				Flags: []cli.Flag{
+					&cli.StringSliceFlag{
+						Name:  "packages",
+						Usage: "declare the iFlows of these package IDs, repeatable or comma-separated (reads the tenant with the CPI_* variables)",
+					},
+				},
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					if cmd.Args().Present() {
+						return fmt.Errorf("inco init takes no argument: it creates %s in the current folder", configPath)
+					}
+					return runInit(cmd.IsSet("packages"), cmd.StringSlice("packages"))
+				},
+			},
+			{
 				Name:  "pull",
 				Usage: "use config to download artifacts into packages/<package>/<id>/",
 				Flags: syncSelectionFlags("pull"),

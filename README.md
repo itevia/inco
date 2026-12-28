@@ -112,6 +112,41 @@ artifacts:
     purpose: e2e
 ```
 
+## Create a project
+
+```inco init [--packages <id>]...```
+
+This command creates `inco.yaml` in the current folder. It writes no other file and creates no folder.
+
+- Without `--packages`, the manifest holds an empty list, `artifacts: []`, and the tenant is not contacted.
+- With `--packages`, inco reads the iFlows of these packages on the tenant and declares each of them, sorted by package then ID:
+
+```
+$ inco init --packages ItePayments,IteOrders
+created inco.yaml with 3 iFlows from 2 packages
+next: inco pull
+
+$ cat inco.yaml
+artifacts:
+  - id: Order_Inbound
+    package: IteOrders
+    version: active
+  - id: Payment_Inbound
+    package: ItePayments
+    version: active
+  - id: Payment_Outbound
+    package: ItePayments
+    version: active
+```
+
+- Every entry gets `version: active`, so `inco pull` and `inco push` both work on the draft. To pin an entry to a saved version, replace `active` with its number, such as `1.0.7`.
+- Only iFlows are declared, since they are the only type that `pull` and `push` handle. The other artifacts of the packages are not requested.
+- The tenant is read with the environment variables only: `CPI_TOKEN_URL`, `CPI_API_URL`, `CPI_CLIENT_ID` and `CPI_CLIENT_SECRET`. The generated manifest holds no `tokenURL` nor `url`.
+- If any request fails, for example on an unknown package or rejected credentials, no file is written and the exit code is 1.
+- `inco init` refuses to run when `inco.yaml` already exists, and leaves it unchanged. To add iFlows to an existing project, edit the manifest.
+
+`inco e2e deploy` writes `build/e2e/deployment.json`, which changes on every run. Add `build/` to the `.gitignore` of the project.
+
 ## List packages and artifacts
 
 ```inco packages list [--json]```
