@@ -27,7 +27,7 @@ func main() {
 				Flags: []cli.Flag{
 					&cli.StringSliceFlag{
 						Name:  "packages",
-						Usage: "declare the iFlows of these package IDs, repeatable or comma-separated (reads the tenant with the CPI_* variables)",
+						Usage: "declare the iFlows of these package IDs, repeatable or comma-separated (reads the tenant of the selected profile, or with the CPI_* variables)",
 					},
 				},
 				Action: func(_ context.Context, cmd *cli.Command) error {
@@ -80,6 +80,73 @@ func main() {
 						},
 						Action: func(_ context.Context, cmd *cli.Command) error {
 							return runE2EDeploy(cmd.String("suite"), cmd.Duration("timeout"))
+						},
+					},
+				},
+			},
+			{
+				Name:  "profile",
+				Usage: "manage the connection profiles kept in ~/.inco (or $" + internal.EnvIncoHome + "); none of these commands contacts a tenant",
+				Commands: []*cli.Command{
+					{
+						Name:      "add",
+						Usage:     "add a profile; the client secret is asked without echo, or read from stdin with --client-secret-stdin",
+						ArgsUsage: "<name>",
+						Flags: []cli.Flag{
+							&cli.StringFlag{Name: "token-url", Usage: "OAuth token URL of the tenant API client", Required: true},
+							&cli.StringFlag{Name: "api-url", Usage: "API URL of the tenant", Required: true},
+							&cli.StringFlag{Name: "client-id", Usage: "client ID of the tenant API client", Required: true},
+							&cli.BoolFlag{Name: "client-secret-stdin", Usage: "read the client secret from stdin, up to the first line break"},
+							&cli.BoolFlag{Name: "force", Usage: "replace the profile if it exists"},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return fmt.Errorf("inco profile add takes exactly one profile name")
+							}
+							return runProfileAdd(cmd.Args().First(), internal.ProfileURLs{TokenURL: cmd.String("token-url"), APIURL: cmd.String("api-url")},
+								cmd.String("client-id"), cmd.Bool("client-secret-stdin"), cmd.Bool("force"))
+						},
+					},
+					{
+						Name:  "list",
+						Usage: "list the profiles, the active one marked with *",
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Present() {
+								return fmt.Errorf("inco profile list takes no argument")
+							}
+							return runProfileList()
+						},
+					},
+					{
+						Name:      "use",
+						Usage:     "make a profile active for every command",
+						ArgsUsage: "<name>",
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return fmt.Errorf("inco profile use takes exactly one profile name")
+							}
+							return runProfileUse(cmd.Args().First())
+						},
+					},
+					{
+						Name:  "current",
+						Usage: "show the profile the commands use, and where this choice comes from",
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Present() {
+								return fmt.Errorf("inco profile current takes no argument")
+							}
+							return runProfileCurrent()
+						},
+					},
+					{
+						Name:      "remove",
+						Usage:     "remove a profile and its credentials",
+						ArgsUsage: "<name>",
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return fmt.Errorf("inco profile remove takes exactly one profile name")
+							}
+							return runProfileRemove(cmd.Args().First())
 						},
 					},
 				},
@@ -203,6 +270,12 @@ func main() {
 		},
 		Name:  "inco",
 		Usage: "pull, push, compare and deploy the SAP Integration Suite artifacts declared in " + configPath,
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:  "profile",
+				Usage: "connection profile to use, before " + internal.EnvIncoProfile + " and the active profile (see inco profile)",
+			},
+		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.Args().Present() {
 				return fmt.Errorf("unknown command %q, see inco --help", cmd.Args().First())
@@ -210,8 +283,26 @@ func main() {
 			return cli.ShowRootCommandHelp(cmd)
 		},
 	}
+	captureProfileFlag(cmd)
 	if err := cmd.Run(context.Background(), os.Args); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// captureProfileFlag makes every command record the --profile flag before its
+// action. --profile is a flag of the root command, accepted before or after the
+// subcommand; reading it in the command that runs sees both places.
+func captureProfileFlag(cmd *cli.Command) {
+	before := cmd.Before
+	cmd.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
+		profileFlag = c.String("profile")
+		if before != nil {
+			return before(ctx, c)
+		}
+		return ctx, nil
+	}
+	for _, sub := range cmd.Commands {
+		captureProfileFlag(sub)
 	}
 }
 

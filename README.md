@@ -27,7 +27,48 @@ Clicking on key(s), the information will be displayed:<br/>
 ![what key](./img/keywhat.png)
 
 
+### Which tenant a command uses
+
+A command that contacts a tenant chooses its connection in this order:
+
+1. the profile given with `--profile <name>`, before or after the command;
+2. the profile named by `INCO_PROFILE`;
+3. the active profile, set with `inco profile use <name>`;
+4. without any profile, the environment variables below, with `tokenURL`/`url` of `inco.yaml` first.
+
+A profile gives the whole connection. When one is used, the command warns on stderr about the `CPI_*` variables and the `tokenURL`/`url` keys it ignores. Commands do not print the profile they use, as kubectl does not print its context: run `inco profile current` to see it. See [Connection profiles](#connection-profiles).
+
+### Connection profiles
+
+Profiles keep the connections of several tenants, for example the dev, qua and prod tenants of several clients, in `~/.inco`. Set `INCO_HOME` to use another folder. None of the `inco profile` commands contacts a tenant.
+
+```bash
+# The client secret is asked without echo
+inco profile add clientA_qua --token-url https://<subdomain>.authentication.<region>.hana.ondemand.com/oauth/token \
+  --api-url https://<tenant>.it-cpi<nnn>.cfapps.<region>.hana.ondemand.com --client-id '<client ID>'
+
+# In a script, read the secret from stdin
+printf '%s\n' "$SECRET" | inco profile add clientA_qua --token-url ... --api-url ... --client-id ... --client-secret-stdin
+
+inco profile use clientA_qua     # make it active for every command
+inco profile list                # the active profile is marked with *
+inco profile current             # the profile the commands use, and why
+inco pull --profile clientA_dev  # use another profile once
+inco profile remove clientA_dev
+```
+
+Use `--force` with `inco profile add` to replace a profile, for example after a secret rotation.
+
+The profiles are kept in two files:
+
+- `~/.inco/config.yaml` holds the active profile and the URLs of each profile;
+- `~/.inco/credentials.yaml` holds the client IDs and secrets. inco creates it with mode `600`, and refuses to read it when other users can read it: fix it with `chmod 600 ~/.inco/credentials.yaml`. Under WSL, keep `INCO_HOME` on the Linux filesystem, not under `/mnt/c`, where every file appears readable by everyone.
+
+The secrets are never printed. In CI, do not use profiles: set the `CPI_*` variables, as below.
+
 ### Environment variables
+
+Used only when no profile is selected.
 
 | Field Name | Additional info    |
 |------------|--------------------|
