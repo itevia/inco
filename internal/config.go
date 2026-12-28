@@ -201,8 +201,16 @@ func ObsoleteKeys(data []byte) []string {
 	return found
 }
 
-func LoadConfig(data []byte) Config {
+// ErrUnreadableManifest is returned when the manifest cannot be decoded: its
+// YAML syntax is invalid or a value has the wrong type for its key.
+var ErrUnreadableManifest = errors.New("inco.yaml cannot be read")
+
+// LoadConfig decodes the manifest. Unknown keys are ignored. A syntax error or
+// a value of the wrong type is an error that holds its line and column.
+func LoadConfig(data []byte) (Config, error) {
 	var cfg Config
-	yaml.Unmarshal(data, &cfg)
-	return cfg
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("%w: %w", ErrUnreadableManifest, err)
+	}
+	return cfg, nil
 }

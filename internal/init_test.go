@@ -51,7 +51,7 @@ func TestRenderManifest(t *testing.T) {
 	require.Equal(t, []Artifact{
 		{ID: "Order_Inbound", Package: "IteOrders", Version: "active"},
 		{ID: "Payment_Inbound", Package: "ItePayments", Version: "active"},
-	}, LoadConfig(out).Artifacts)
+	}, mustLoadConfig(t, out).Artifacts)
 }
 
 func TestRenderManifestQuotesValues(t *testing.T) {
@@ -66,7 +66,7 @@ func TestRenderManifestQuotesValues(t *testing.T) {
 		{ID: "123", Package: "1.0", Version: "active"},
 		{ID: "yes", Package: "a: b", Version: "active"},
 		{ID: "#hash", Package: "P", Version: "active"},
-	}, LoadConfig(out).Artifacts, string(out))
+	}, mustLoadConfig(t, out).Artifacts, string(out))
 }
 
 func TestListPackageIflows(t *testing.T) {
