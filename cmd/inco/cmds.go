@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -12,14 +14,15 @@ import (
 	"time"
 
 	"github.com/itevia/inco/internal"
+	"golang.org/x/term"
 )
 
 const (
 	// Env variables to access CPI
-	ENV_CPI_USER      = "CPI_CLIENT_ID"
-	ENV_CPI_PASSWORD  = "CPI_CLIENT_SECRET"
-	ENV_CPI_TOKEN_URL = "CPI_TOKEN_URL"
-	ENV_CPI_API_URL   = "CPI_API_URL"
+	ENV_CPI_USER      = internal.EnvCPIClientID
+	ENV_CPI_PASSWORD  = internal.EnvCPIClientSecret
+	ENV_CPI_TOKEN_URL = internal.EnvCPITokenURL
+	ENV_CPI_API_URL   = internal.EnvCPIAPIURL
 
 	downloadTimeout = time.Second * 60
 )
@@ -53,7 +56,39 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// loadConfigWithEnv reads the manifest and completes it with CPI env variables.
+// profileFlag is the --profile flag of the command that runs.
+var profileFlag string
+
+// resolveConnection chooses the tenant connection of the command, and warns on
+// stderr about the settings the profile overrides. As kubectl, it does not
+// print the profile in use: inco profile current shows it.
+func resolveConnection(manifest internal.Config) (internal.Connection, error) {
+	home, err := internal.ProfileHome(os.Getenv)
+	if err != nil {
+		return internal.Connection{}, err
+	}
+	conn, err := internal.ResolveConnection(profileFlag, os.Getenv, home, manifest)
+	if err != nil {
+		return internal.Connection{}, err
+	}
+	if conn.Profile != "" && len(conn.Ignored) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: %s %s ignored: profile %s is used (from %s)\n",
+			strings.Join(conn.Ignored, ", "), plural(len(conn.Ignored), "is", "are"), conn.Profile, conn.Source)
+	}
+	return conn, nil
+}
+
+// withConnection replaces the URLs of the manifest with the resolved connection.
+func withConnection(config internal.Config) (internal.Config, string, string, error) {
+	conn, err := resolveConnection(config)
+	if err != nil {
+		return internal.Config{}, "", "", err
+	}
+	config.IntegrationSuiteTokenURL, config.IntegrationSuiteAPIURL = conn.TokenURL, conn.APIURL
+	return config, conn.ClientID, conn.ClientSecret, nil
+}
+
+// loadConfigWithEnv reads the manifest and resolves the tenant connection.
 func loadConfigWithEnv() (config internal.Config, clientID, clientSecret string, err error) {
 	cfgBytes, err := readManifest()
 	if err != nil {
@@ -62,13 +97,7 @@ func loadConfigWithEnv() (config internal.Config, clientID, clientSecret string,
 	if config, err = internal.LoadConfig(cfgBytes); err != nil {
 		return internal.Config{}, "", "", err
 	}
-	if config.IntegrationSuiteTokenURL == "" {
-		config.IntegrationSuiteTokenURL = os.Getenv(ENV_CPI_TOKEN_URL)
-	}
-	if config.IntegrationSuiteAPIURL == "" {
-		config.IntegrationSuiteAPIURL = os.Getenv(ENV_CPI_API_URL)
-	}
-	return config, os.Getenv(ENV_CPI_USER), os.Getenv(ENV_CPI_PASSWORD), nil
+	return withConnection(config)
 }
 
 // artifactSelection holds the --artifacts and --packages flags of pull and push.
@@ -244,11 +273,8 @@ func loadInventoryConfig() (config internal.Config, clientID, clientSecret strin
 	case !errors.Is(err, fs.ErrNotExist):
 		return internal.Config{}, "", "", err
 	}
-	if config.IntegrationSuiteTokenURL == "" {
-		config.IntegrationSuiteTokenURL = os.Getenv(ENV_CPI_TOKEN_URL)
-	}
-	if config.IntegrationSuiteAPIURL == "" {
-		config.IntegrationSuiteAPIURL = os.Getenv(ENV_CPI_API_URL)
+	if config, clientID, clientSecret, err = withConnection(config); err != nil {
+		return internal.Config{}, "", "", err
 	}
 	if config.IntegrationSuiteTokenURL == "" {
 		return internal.Config{}, "", "", fmt.Errorf("no token URL: set %s or tokenURL in %s", ENV_CPI_TOKEN_URL, configPath)
@@ -256,7 +282,7 @@ func loadInventoryConfig() (config internal.Config, clientID, clientSecret strin
 	if config.IntegrationSuiteAPIURL == "" {
 		return internal.Config{}, "", "", fmt.Errorf("no API URL: set %s or url in %s", ENV_CPI_API_URL, configPath)
 	}
-	return config, os.Getenv(ENV_CPI_USER), os.Getenv(ENV_CPI_PASSWORD), nil
+	return config, clientID, clientSecret, nil
 }
 
 func newInventoryClient() (*internal.BTPClient, error) {
@@ -333,6 +359,116 @@ func runArtifactsInspect(id, version string, withResources, asJSON bool) error {
 	return err
 }
 
+// profileHome returns the folder of the profile files.
+func profileHome() (string, error) {
+	return internal.ProfileHome(os.Getenv)
+}
+
+// runProfileAdd writes a profile. The secret is read from stdin with
+// fromStdin, otherwise from the terminal without echo.
+func runProfileAdd(name string, urls internal.ProfileURLs, clientID string, fromStdin, force bool) error {
+	if err := internal.ValidateProfileName(name); err != nil {
+		return err
+	}
+	home, err := profileHome()
+	if err != nil {
+		return err
+	}
+	secret, err := readClientSecret(fromStdin)
+	if err != nil {
+		return err
+	}
+	if err := internal.AddProfile(home, name, urls, internal.Credential{ClientID: clientID, ClientSecret: secret}, force); err != nil {
+		return err
+	}
+	fmt.Printf("profile %s added in %s, make it active with: inco profile use %s\n", name, home, name)
+	return nil
+}
+
+// readClientSecret reads the client secret from stdin or from the terminal.
+func readClientSecret(fromStdin bool) (string, error) {
+	if fromStdin {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return "", fmt.Errorf("stdin is not a terminal: give the client secret on stdin with --client-secret-stdin")
+	}
+	fmt.Fprint(os.Stderr, "Client secret: ")
+	secret, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(secret)), nil
+}
+
+func runProfileList() error {
+	home, err := profileHome()
+	if err != nil {
+		return err
+	}
+	cfg, err := internal.LoadProfileConfig(home)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderProfiles(cfg, &out); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
+func runProfileUse(name string) error {
+	home, err := profileHome()
+	if err != nil {
+		return err
+	}
+	if err := internal.UseProfile(home, name); err != nil {
+		return err
+	}
+	fmt.Printf("profile %s is active\n", name)
+	return nil
+}
+
+func runProfileCurrent() error {
+	home, err := profileHome()
+	if err != nil {
+		return err
+	}
+	cfg, err := internal.LoadProfileConfig(home)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err := internal.RenderCurrentProfile(profileFlag, os.Getenv, cfg, &out); err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out.Bytes())
+	return err
+}
+
+func runProfileRemove(name string) error {
+	home, err := profileHome()
+	if err != nil {
+		return err
+	}
+	wasActive, err := internal.RemoveProfile(home, name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("profile %s removed\n", name)
+	if wasActive {
+		fmt.Println("no profile is active: the commands now use the CPI_* variables, or run: inco profile use <name>")
+	}
+	return nil
+}
+
 // runConfigValidate checks the manifest of the current folder offline and
 // prints the findings. It returns 1 when the manifest holds an error.
 func runConfigValidate() (int, error) {
@@ -365,16 +501,18 @@ func runInit(packagesSet bool, packages []string) error {
 	}
 	iflows := []internal.PackageArtifact{}
 	if len(packageIDs) > 0 {
-		settings := map[string]string{}
-		for _, name := range []string{ENV_CPI_TOKEN_URL, ENV_CPI_API_URL, ENV_CPI_USER, ENV_CPI_PASSWORD} {
-			settings[name] = os.Getenv(name)
-			if settings[name] == "" {
-				return fmt.Errorf("%s is not set: inco init --packages reads the tenant with the CPI_* variables", name)
+		conn, err := resolveConnection(internal.Config{})
+		if err != nil {
+			return err
+		}
+		if conn.Profile == "" {
+			for _, name := range []string{ENV_CPI_TOKEN_URL, ENV_CPI_API_URL, ENV_CPI_USER, ENV_CPI_PASSWORD} {
+				if os.Getenv(name) == "" {
+					return fmt.Errorf("%s is not set: without a profile, inco init --packages reads the tenant with the CPI_* variables", name)
+				}
 			}
 		}
-		client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout},
-			settings[ENV_CPI_TOKEN_URL], settings[ENV_CPI_API_URL], settings[ENV_CPI_USER], settings[ENV_CPI_PASSWORD])
-		var err error
+		client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, conn.TokenURL, conn.APIURL, conn.ClientID, conn.ClientSecret)
 		if iflows, err = internal.ListPackageIflows(client, packageIDs); err != nil {
 			return err
 		}
