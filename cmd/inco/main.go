@@ -85,6 +85,32 @@ func main() {
 				},
 			},
 			{
+				Name:  "config",
+				Usage: "commands on " + configPath,
+				Commands: []*cli.Command{
+					{
+						Name:  "validate",
+						Usage: "check " + configPath + " offline: YAML syntax, unknown keys, value types and the rules of inco; exits with 0 if valid, 1 if invalid, 2 if it cannot be checked",
+						OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+							return cli.Exit(err, compareExitError)
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Present() {
+								return cli.Exit("inco config validate takes no argument: it checks "+configPath+" in the current folder", compareExitError)
+							}
+							exit, err := runConfigValidate()
+							if err != nil {
+								return cli.Exit(err, compareExitError)
+							}
+							if exit != 0 {
+								return cli.Exit("", exit)
+							}
+							return nil
+						},
+					},
+				},
+			},
+			{
 				Name:  "packages",
 				Usage: "integration packages of the tenant",
 				Commands: []*cli.Command{

@@ -11,7 +11,7 @@ import (
 
 // The obsolete keys testPaths and uploadScripts no longer prevent loading.
 func TestLoadConfigWithoutArtifacts(t *testing.T) {
-	cfg := LoadConfig([]byte(`
+	cfg := mustLoadConfig(t, []byte(`
 tokenURL: https://token
 url: https://api
 testPaths:
@@ -30,7 +30,7 @@ uploadScripts:
 }
 
 func TestLoadConfigWithArtifacts(t *testing.T) {
-	cfg := LoadConfig([]byte(`
+	cfg := mustLoadConfig(t, []byte(`
 url: https://api
 artifacts:
   - id: MyIflow
@@ -75,7 +75,7 @@ func TestArtifactValidate(t *testing.T) {
 }
 
 func TestLoadConfigWithE2E(t *testing.T) {
-	cfg := LoadConfig([]byte(`
+	cfg := mustLoadConfig(t, []byte(`
 artifacts:
   - id: MyIflow
     package: MyPackage
@@ -168,7 +168,7 @@ func TestArtifactValidateE2E(t *testing.T) {
 func TestLoadConfigE2EForms(t *testing.T) {
 	load := func(e2e string) Artifact {
 		t.Helper()
-		cfg := LoadConfig([]byte("artifacts:\n  - id: MyIflow\n    package: MyPackage\n    version: active\n" + e2e))
+		cfg := mustLoadConfig(t, []byte("artifacts:\n  - id: MyIflow\n    package: MyPackage\n    version: active\n"+e2e))
 		require.Len(t, cfg.Artifacts, 1)
 		return cfg.Artifacts[0]
 	}
@@ -253,7 +253,7 @@ func TestReadmeManifestExample(t *testing.T) {
 	block := text[start+len("```\n"):]
 	block = block[:strings.Index(block, "```")]
 
-	cfg := LoadConfig([]byte(block))
+	cfg := mustLoadConfig(t, []byte(block))
 	require.Len(t, cfg.Artifacts, 3)
 	for _, a := range cfg.Artifacts {
 		require.NoError(t, a.ValidateE2E(), a.ID)
@@ -287,6 +287,39 @@ func TestObsoleteKeys(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, ObsoleteKeys([]byte(tt.data)))
+		})
+	}
+}
+
+// mustLoadConfig decodes a manifest that the test expects to be readable.
+func mustLoadConfig(t *testing.T, data []byte) Config {
+	t.Helper()
+	cfg, err := LoadConfig(data)
+	require.NoError(t, err)
+	return cfg
+}
+
+func TestLoadConfigUnreadable(t *testing.T) {
+	for name, tt := range map[string]struct{ data, line string }{
+		"Indentation": {data: "artifacts:\n  - id: A\n   package: P\n", line: "[3:"},
+		"WrongType":   {data: "artifacts:\n  - id: A\n    package: P\n    version: active\n    e2e_live: oui\n", line: "[5:"},
+		"NotAList":    {data: "artifacts: hello\n", line: "[1:"},
+		"RootList":    {data: "- a\n- b\n", line: "[1:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadConfig([]byte(tt.data))
+			require.ErrorIs(t, err, ErrUnreadableManifest)
+			require.ErrorContains(t, err, "inco.yaml")
+			require.ErrorContains(t, err, tt.line)
+		})
+	}
+	for name, data := range map[string]string{
+		"Empty":      "",
+		"UnknownKey": "artifacts:\n  - id: A\n    package: P\n    version: active\n    e2e_lve: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadConfig([]byte(data))
+			require.NoError(t, err)
 		})
 	}
 }

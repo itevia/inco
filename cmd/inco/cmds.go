@@ -59,7 +59,9 @@ func loadConfigWithEnv() (config internal.Config, clientID, clientSecret string,
 	if err != nil {
 		return internal.Config{}, "", "", err
 	}
-	config = internal.LoadConfig(cfgBytes)
+	if config, err = internal.LoadConfig(cfgBytes); err != nil {
+		return internal.Config{}, "", "", err
+	}
 	if config.IntegrationSuiteTokenURL == "" {
 		config.IntegrationSuiteTokenURL = os.Getenv(ENV_CPI_TOKEN_URL)
 	}
@@ -236,7 +238,9 @@ func loadInventoryConfig() (config internal.Config, clientID, clientSecret strin
 	cfgBytes, err := readManifest()
 	switch {
 	case err == nil:
-		config = internal.LoadConfig(cfgBytes)
+		if config, err = internal.LoadConfig(cfgBytes); err != nil {
+			return internal.Config{}, "", "", err
+		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return internal.Config{}, "", "", err
 	}
@@ -327,6 +331,23 @@ func runArtifactsInspect(id, version string, withResources, asJSON bool) error {
 	}
 	_, err = os.Stdout.Write(out.Bytes())
 	return err
+}
+
+// runConfigValidate checks the manifest of the current folder offline and
+// prints the findings. It returns 1 when the manifest holds an error.
+func runConfigValidate() (int, error) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return 0, err
+	}
+	validation := internal.ValidateManifest(data)
+	if err := internal.RenderValidation(validation, configPath, os.Stdout); err != nil {
+		return 0, err
+	}
+	if validation.Errors() > 0 {
+		return compareExitDifferent, nil
+	}
+	return 0, nil
 }
 
 // runInit creates the manifest in the current folder. With packages, it

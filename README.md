@@ -39,7 +39,9 @@ Clicking on key(s), the information will be displayed:<br/>
 
 ### Project configuration file - Manifest
 
-Create a inco.yaml file at root of your project
+Create a inco.yaml file at root of your project, with `inco init` or by hand. Check it with `inco config validate`.
+
+A manifest that cannot be read, because of a YAML syntax error or a value of the wrong type such as `e2e_live: oui`, makes every command fail with the line of the problem. Unknown keys are ignored by the commands and reported by `inco config validate`.
 
 #### Root Object
 
@@ -110,6 +112,37 @@ artifacts:
     package: <E2E PACKAGE ID>
     version: active
     purpose: e2e
+```
+
+## Validate the manifest
+
+```inco config validate```
+
+This command checks the `inco.yaml` of the current folder without contacting the tenant, so it needs no `CPI_*` variable. It reports every problem at once, sorted by line:
+
+- YAML syntax errors;
+- unknown keys, at the root, in an entry and in an `e2e` copy, which are usually typos;
+- values of the wrong type, such as `e2e_live: oui` or `e2e: 3`;
+- the rules that the commands apply to an entry, including the end-to-end rules, on every entry;
+- a `version` that is neither `active` nor `x.y.z`. Write `1.0.7`, not `1.0`: YAML reads `1.0` as a number;
+- an `id` declared twice, and an `e2e` copy whose `id` is already used by another entry or copy.
+
+The obsolete keys `testPaths` and `uploadScripts` are reported as warnings.
+
+```
+$ inco config validate
+inco.yaml:2: artifacts[0]: id, package and version are required (id="A", package="", version="active")
+inco.yaml:3: artifacts[0]: unknown key "pakage"
+inco.yaml:5: artifacts[0]: unknown key "e2e_lve"
+inco.yaml:8: artifacts[1]: version "1.0" must be "active" or x.y.z, such as 1.0.7
+inco.yaml:9: artifacts[2]: id "A" is already declared at line 2
+inco.yaml: 5 errors
+```
+
+The exit code is 0 when the manifest is valid, even with warnings, 1 when it holds an error, and 2 when it cannot be checked, for example when `inco.yaml` is missing. In CI, run it first:
+
+```bash
+inco config validate && inco status
 ```
 
 ## Create a project
