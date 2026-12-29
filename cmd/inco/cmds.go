@@ -761,3 +761,103 @@ func promoteConnection(name, flag, home string) (internal.Connection, error) {
 	}
 	return conn, err
 }
+
+type revertRequest struct {
+	id, backup        string
+	list, deploy, yes bool
+	backupDir         string
+	timeout           time.Duration
+}
+
+// runArtifactsRevert restores a backup of an iFlow on the tenant of the
+// selected profile, after a confirmation read from stdin.
+func runArtifactsRevert(req revertRequest) error {
+	return revertWith(req, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, os.Stderr)
+}
+
+func revertWith(req revertRequest, stdin io.Reader, interactive bool, stdout, stderr io.Writer) error {
+	if err := internal.ValidateArtifactID(req.id); err != nil {
+		return err
+	}
+	home, err := profileHome()
+	if err != nil {
+		return err
+	}
+	conn, err := internal.ResolveConnection(profileFlag, os.Getenv, home, internal.Config{})
+	if err != nil {
+		return err
+	}
+	if conn.Profile == "" {
+		return errors.New("select a profile with --profile, " + internal.EnvIncoProfile + " or inco profile use: backups are kept per profile")
+	}
+	backupDir := req.backupDir
+	if backupDir == "" {
+		backupDir = filepath.Join(home, "backups")
+	}
+	opts := internal.RevertOptions{Profile: conn.Profile, ID: req.id, Backup: req.backup, Deploy: req.deploy,
+		BackupDir: backupDir, Timeout: req.timeout}
+
+	if req.list {
+		if err := internal.ValidatePromoteTargetPath(opts.Profile, []string{opts.ID}); err != nil {
+			return err
+		}
+		entries, err := internal.ListBackups(opts.Dir(), opts.ID)
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return fmt.Errorf("%w of %s for profile %s in %s", internal.ErrNoBackup, opts.ID, opts.Profile, opts.Dir())
+		}
+		var out bytes.Buffer
+		if err := internal.RenderBackups(entries, &out); err != nil {
+			return err
+		}
+		_, err = stdout.Write(out.Bytes())
+		return err
+	}
+
+	backup, err := internal.SelectBackup(opts)
+	if err != nil {
+		return err
+	}
+	if !req.yes && !interactive {
+		return errors.New("stdin is not a terminal: give --yes to restore without confirmation")
+	}
+	client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, conn.TokenURL, conn.APIURL, conn.ClientID, conn.ClientSecret)
+	plan, err := internal.PrepareRevert(client, backup, opts)
+	if err != nil {
+		return err
+	}
+	if plan.AlreadyRestored {
+		_, err := fmt.Fprintln(stdout, plan.AlreadyRestoredMessage(opts))
+		return err
+	}
+	fmt.Fprint(stderr, plan.Summary(opts))
+	if !req.yes {
+		ok, err := confirm(stdin, stderr, "Restore it? [y/N] ")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			_, err := fmt.Fprintln(stdout, "Revert cancelled: nothing changed.")
+			return err
+		}
+	}
+	line, err := internal.ApplyRevert(client, plan, opts)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, line)
+	return err
+}
+
+// confirm asks question on w and reads the answer: only y or yes accept.
+func confirm(r io.Reader, w io.Writer, question string) (bool, error) {
+	fmt.Fprint(w, question)
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}

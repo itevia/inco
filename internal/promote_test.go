@@ -247,6 +247,10 @@ func (t *promoteTenant) UploadArtifact(artifact Artifact, name string, content [
 			flow.params[k] = v
 		}
 	}
+	// As the real tenant, the upload takes the Bundle-Version of the zip.
+	if v := bundleVersion(files); v != "" {
+		flow.info.Version = v
+	}
 	flow.info.ModifiedAt = t.tick()
 	return nil
 }
@@ -257,6 +261,10 @@ func (t *promoteTenant) SaveAsVersion(id, version string) error {
 	}
 	flow := t.flows[id]
 	flow.info.Version = version
+	// As the real tenant, saving a version rewrites Bundle-Version.
+	if old := bundleVersion(flow.files); old != "" {
+		flow.files[manifestPath] = strings.Replace(flow.files[manifestPath], "Bundle-Version: "+old+"\r\n", "Bundle-Version: "+version+"\r\n", 1)
+	}
 	flow.info.ModifiedAt = t.tick()
 	return nil
 }

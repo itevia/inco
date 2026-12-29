@@ -282,6 +282,34 @@ func main() {
 						},
 					},
 					{
+						Name:      "revert",
+						Usage:     "restore a backup of an iFlow made by inco promote or inco artifacts revert, on the tenant of the selected profile",
+						ArgsUsage: "<iFlow ID>",
+						Description: "Restores the most recent backup of the iFlow for the selected profile, or the one dated --backup (see --list).\n" +
+							"It shows what it replaces and asks for confirmation; --yes skips the question, and without a terminal --yes is required.\n" +
+							"The current content is backed up first, the configured parameters of the tenant are kept, and the tenant shows\n" +
+							"the version of the backup. A second revert without --backup undoes the first one.\n" +
+							"inco promote then refuses, without --force, to promote again the content that the revert replaced.",
+						Flags: []cli.Flag{
+							&cli.StringFlag{Name: "backup", Usage: "restore the backup with this date, as shown by --list (default: the most recent)"},
+							&cli.BoolFlag{Name: "list", Usage: "list the backups of the iFlow for the profile, without calling the tenant"},
+							&cli.BoolFlag{Name: "deploy", Usage: "deploy the iFlow after the restore and wait until it is started or in error"},
+							&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "restore without asking for confirmation"},
+							&cli.StringFlag{Name: "backup-dir", Usage: "read and keep the backups in this folder instead of ~/.inco/backups"},
+							&cli.DurationFlag{Name: "timeout", Value: 5 * time.Minute, Usage: "with --deploy, maximum wait for the deployment"},
+						},
+						Action: func(_ context.Context, cmd *cli.Command) error {
+							if cmd.Args().Len() != 1 {
+								return fmt.Errorf("inco artifacts revert takes exactly one iFlow ID")
+							}
+							return runArtifactsRevert(revertRequest{
+								id: cmd.Args().First(), backup: cmd.String("backup"), list: cmd.Bool("list"),
+								deploy: cmd.Bool("deploy"), yes: cmd.Bool("yes"), backupDir: cmd.String("backup-dir"),
+								timeout: cmd.Duration("timeout"),
+							})
+						},
+					},
+					{
 						Name:      "runtime",
 						Usage:     "show the runtime state of a deployed artifact: status, deployed version, error, entry points, and for an iFlow whether its draft changed since",
 						ArgsUsage: "<id>",

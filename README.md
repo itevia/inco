@@ -554,6 +554,7 @@ With IDs, no `inco.yaml` is needed. With no ID, the iFlows of `inco.yaml` are pr
 |---|---|
 | has the promoted content already | skips it: `already at 1.0.7` |
 | was changed by hand since inco promoted it there, or, with no record of a promotion, after its last deployment | refuses it, unless `--force` is given |
+| would get back the content that [`inco artifacts revert`](#revert-a-promotion) removed from it | refuses it, unless `--force` is given: `1.0.7 was reverted on clientA_qua on …` |
 | does not exist | creates it, with its package if needed, and keeps the parameter values of the source. It is never deployed: configure its parameters on the target, then deploy it |
 | otherwise | backs up its content, replaces it, saves the source version on the target, and keeps the configured parameters of the target |
 
@@ -586,6 +587,49 @@ inco promote --from clientA_dev --to clientA_dev Payment_Inbound --as Payment_In
 - Only iFlows are promoted. Script collections, value mappings and other artifacts that an iFlow uses must already be on the target, at the right version.
 - Backups are only on the computer, or in the CI folder, that ran the promotion.
 - Only the current version of an iFlow can be read through the API, so an older saved version cannot be promoted.
+
+## Revert a promotion
+
+```
+inco artifacts revert <iFlow ID> [--backup <date>] [--list] [--deploy] [--yes]
+```
+
+`inco artifacts revert` restores an iFlow from one of the [backups](#promote-artifacts) that `inco promote` keeps, on the tenant of the selected profile (`--profile`, `INCO_PROFILE` or the active profile; a profile is required, since backups are kept per profile).
+
+```sh
+# See the backups of an iFlow on qua
+inco artifacts revert Payment_Inbound --profile clientA_qua --list
+
+# Restore the most recent one, and deploy it
+inco artifacts revert Payment_Inbound --profile clientA_qua --deploy
+
+# Restore an older one, without a question (CI)
+inco artifacts revert Payment_Inbound --profile clientA_qua --backup 20261201T090000Z --yes
+```
+
+`--list` prints the backups, the most recent first, without calling the tenant:
+
+```
+DATE              VERSION  REPLACED BY  BY
+20261229T140010Z  1.0.7    1.0.6        revert
+20261229T125804Z  1.0.6    1.0.7        clientA_dev
+```
+
+**Confirmation.** inco reads the iFlow on the tenant and shows what it replaces, then asks `Restore it? [y/N]`. Only `y` or `yes` goes on. `--yes` (`-y`) skips the question. Without a terminal, as in CI, `--yes` is required: without it, the command stops before calling the tenant. When the tenant already holds the content of the backup, nothing is asked nor changed.
+
+**Restore.** The current content is backed up first, like a promotion does, so a revert can be undone. The content of the backup is uploaded, and the configured parameters of the tenant are kept. No new version is saved: the tenant takes the version of the backup. After a revert from 1.0.7 to 1.0.6, the tenant shows 1.0.6, and with `--deploy`, runs 1.0.6. inco reads the iFlow again and fails if the tenant shows another version or another content:
+
+```
+Payment_Inbound restored 1.0.6 (was 1.0.7) on clientA_qua, deployed 1.0.6
+```
+
+Without `--deploy`, nothing is deployed, and the tenant still runs its previous version.
+
+**Undo a revert.** The backup made by a revert is the most recent one, so a second `inco artifacts revert` without `--backup` brings back the content from before the first revert. To go further back, pick a date from `--list` with `--backup`.
+
+**Next promotion.** After a revert, `inco promote` refuses, without `--force`, to promote again the content that the revert removed, for example when a CI job runs again. Any other content, such as a fixed version, is promoted normally, and a change made by hand on the tenant after the revert is still detected. The next successful promotion of the iFlow clears this.
+
+**Limits.** Backups and records are local to the backup folder (`~/.inco/backups`, or `--backup-dir`). A revert done on one computer is not seen by a promotion run elsewhere with its own backup folder. A revert adds a backup, and the 10 most recent backups are kept.
 
 ## Deploy end-to-end test iFlows
 
