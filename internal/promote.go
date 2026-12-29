@@ -216,6 +216,10 @@ func promoteOne(source IPromoteSource, target IPromoteTarget, id, targetID strin
 		(recorded && record.SourceFingerprint == fingerprint && record.Fingerprint == currentFingerprint) {
 		return PromoteResult{State: PromoteSkipped, Message: fmt.Sprintf("already at %s on %s", info.Version, opts.To)}
 	}
+	if recorded && record.Reverted != nil && record.Reverted.Fingerprint == fingerprint && !opts.Force {
+		return refused("%s was reverted on %s on %s; promote with --force to put it back",
+			record.Reverted.Version, opts.To, record.Reverted.Date)
+	}
 	if !opts.Force {
 		if reason, err := changedOnTarget(target, targetID, targetInfo, currentFingerprint, record, recorded); err != nil {
 			return failed("%v", err)
@@ -567,6 +571,20 @@ type backupRecord struct {
 	ReplacedBy   string `json:"replacedBy"`
 	PromotedFrom string `json:"promotedFrom"`
 	Date         string `json:"date"`
+	// Operation is "revert" for a backup made by inco artifacts revert, and
+	// empty for a backup made by inco promote.
+	Operation string `json:"operation,omitempty"`
+}
+
+// backupOperationRevert marks a backup made by a revert.
+const backupOperationRevert = "revert"
+
+// revertedContent is the content that inco artifacts revert replaced on a
+// target: Fingerprint is what a promotion would send to put it back.
+type revertedContent struct {
+	Version     string `json:"version"`
+	Fingerprint string `json:"fingerprint"`
+	Date        string `json:"date"`
 }
 
 // lastPromoted records what inco last promoted to an iFlow of a target profile.
@@ -579,6 +597,9 @@ type lastPromoted struct {
 	SourceFingerprint string `json:"sourceFingerprint"`
 	PromotedFrom      string `json:"promotedFrom"`
 	Date              string `json:"date"`
+	// Reverted is set by inco artifacts revert, and cleared by the next
+	// successful promotion, which writes a new record.
+	Reverted *revertedContent `json:"reverted,omitempty"`
 }
 
 // writeBackup writes content and record as <dir>/<version>-<date>.zip and
@@ -587,6 +608,19 @@ type lastPromoted struct {
 func writeBackup(dir string, content []byte, record backupRecord, date time.Time) (string, error) {
 	if err := validatePathPart("version", record.Version); err != nil {
 		return "", err
+	}
+	// The date stamp is the key of a backup: two backups within the same
+	// second, such as a promotion followed by a revert, get distinct stamps,
+	// in the order they were made.
+	for {
+		taken, err := filepath.Glob(filepath.Join(dir, "*-"+date.Format(backupDateStamp)+".zip"))
+		if err != nil {
+			return "", err
+		}
+		if len(taken) == 0 {
+			break
+		}
+		date = date.Add(time.Second)
 	}
 	base := filepath.Join(dir, record.Version+"-"+date.Format(backupDateStamp))
 	if err := writePrivateFile(base+".zip", content); err != nil {
