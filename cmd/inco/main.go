@@ -54,6 +54,39 @@ func main() {
 					return runPush(readSelection(cmd))
 				},
 			},
+			{
+				Name:      "promote",
+				Usage:     "promote iFlows from the tenant of one profile to the tenant of another, keeping the configured parameters of the target and backing up what is replaced",
+				ArgsUsage: "[iFlow ID...]",
+				Description: "Promotes the iFlows given as IDs, or with no ID the iFlows of " + configPath + " (narrowed by --artifacts and --packages).\n" +
+					"On the source, an iFlow must run its current version, with no change saved after its deployment; --version allows an undeployed iFlow.\n" +
+					"On the target, an iFlow already at the promoted content is skipped, one changed by hand is refused unless --force is given,\n" +
+					"and a missing one is created, with its package, but never deployed. The replaced content is kept in ~/.inco/backups.\n" +
+					"Only iFlows are promoted: the script collections and value mappings they use must already be on the target.",
+				Flags: append(selectionFlags(
+					"with no ID, only promote these artifact IDs of "+configPath+", repeatable or comma-separated",
+					"with no ID, only promote the artifacts of "+configPath+" in these package IDs, repeatable or comma-separated",
+				),
+					&cli.StringFlag{Name: "from", Required: true, Usage: "profile of the source tenant"},
+					&cli.StringFlag{Name: "to", Required: true, Usage: "profile of the target tenant"},
+					&cli.StringFlag{Name: "version", Usage: "promote the current version of a single iFlow only if it is x.y.z, even if it is not deployed"},
+					&cli.StringFlag{Name: "as", Usage: "promote a single iFlow under this ID on the target; the only way to promote within one tenant"},
+					&cli.StringFlag{Name: "as-package", Usage: "with --as, create the iFlow in this package ID (letters, digits and _) instead of the package of the source"},
+					&cli.BoolFlag{Name: "deploy", Usage: "deploy each promoted iFlow and wait until it is started or in error (never a created one)"},
+					&cli.BoolFlag{Name: "force", Usage: "replace an iFlow changed by hand on the target (it is still backed up)"},
+					&cli.StringFlag{Name: "backup-dir", Usage: "keep the backups in this folder instead of ~/.inco/backups"},
+					&cli.DurationFlag{Name: "timeout", Value: 5 * time.Minute, Usage: "with --deploy, maximum wait for each deployment"},
+				),
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					return runPromote(promoteRequest{
+						ids: cmd.Args().Slice(), selection: readSelection(cmd),
+						from: cmd.String("from"), to: cmd.String("to"), version: cmd.String("version"),
+						as: cmd.String("as"), asPackage: cmd.String("as-package"), asPackageSet: cmd.IsSet("as-package"),
+						deploy: cmd.Bool("deploy"), force: cmd.Bool("force"), backupDir: cmd.String("backup-dir"),
+						timeout: cmd.Duration("timeout"),
+					})
+				},
+			},
 			projectCompareCommand("status",
 				"compare every artifact of "+configPath+" with the tenant at its version; exits with 0 if all identical, 1 if one differs or is missing locally, 2 on error",
 				"compare", runStatus),

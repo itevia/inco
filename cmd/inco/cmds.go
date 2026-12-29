@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -633,4 +634,130 @@ func artifactTypeNames() []string {
 		names = append(names, string(kind))
 	}
 	return names
+}
+
+// promoteRequest holds the arguments and flags of inco promote.
+type promoteRequest struct {
+	ids               []string
+	selection         artifactSelection
+	from, to, version string
+	as, asPackage     string
+	asPackageSet      bool
+	deploy, force     bool
+	backupDir         string
+	timeout           time.Duration
+}
+
+// promoteIDs returns the iFlows to promote: the arguments, or the selection of
+// the manifest. It reads the manifest only without arguments.
+func promoteIDs(req promoteRequest) ([]string, error) {
+	if len(req.ids) > 0 {
+		if req.selection.selective() {
+			return nil, errors.New("give iFlow IDs or --artifacts/--packages, not both")
+		}
+		return req.ids, nil
+	}
+	data, err := readManifest()
+	if err != nil {
+		return nil, fmt.Errorf("give iFlow IDs, or run in a project with %s: %w", configPath, err)
+	}
+	config, err := internal.LoadConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	artifacts := config.Artifacts
+	if req.selection.selective() {
+		if artifacts, err = req.selection.selectArtifacts(artifacts); err != nil {
+			return nil, err
+		}
+	}
+	ids := make([]string, 0, len(artifacts))
+	for _, a := range artifacts {
+		ids = append(ids, a.ID)
+	}
+	return ids, nil
+}
+
+// runPromote checks the request before any request to a tenant, then promotes.
+func runPromote(req promoteRequest) error {
+	if profileFlag != "" {
+		return errors.New("inco promote takes --from and --to, not --profile")
+	}
+	if req.from == "" || req.to == "" {
+		return errors.New("--from and --to are required")
+	}
+	if req.asPackageSet && req.as == "" {
+		return errors.New("--as-package requires --as")
+	}
+	if req.asPackageSet {
+		if err := internal.ValidatePackageID(req.asPackage); err != nil {
+			return err
+		}
+	}
+	ids, err := promoteIDs(req)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		fmt.Println("No artifacts declared in", configPath)
+		return nil
+	}
+	if req.version != "" && len(ids) != 1 {
+		return fmt.Errorf("--version needs exactly one iFlow, got %d", len(ids))
+	}
+	if req.as != "" && len(ids) != 1 {
+		return fmt.Errorf("--as needs exactly one iFlow, got %d", len(ids))
+	}
+	targetIDs := ids
+	if req.as != "" {
+		targetIDs = []string{req.as}
+	}
+	if err := internal.ValidatePromoteTargetPath(req.to, targetIDs); err != nil {
+		return err
+	}
+
+	home, err := internal.ProfileHome(os.Getenv)
+	if err != nil {
+		return err
+	}
+	from, err := promoteConnection(req.from, "--from", home)
+	if err != nil {
+		return err
+	}
+	to, err := promoteConnection(req.to, "--to", home)
+	if err != nil {
+		return err
+	}
+	if strings.TrimRight(from.APIURL, "/") == strings.TrimRight(to.APIURL, "/") {
+		if req.as == "" {
+			return fmt.Errorf("%s and %s are the same tenant (%s): give --as <new ID> to promote a copy within it", req.from, req.to, to.APIURL)
+		}
+		if req.as == ids[0] {
+			return fmt.Errorf("--as %s is the source iFlow on the same tenant: give another ID", req.as)
+		}
+	}
+
+	backupDir := req.backupDir
+	if backupDir == "" {
+		backupDir = filepath.Join(home, "backups")
+	}
+	source := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, from.TokenURL, from.APIURL, from.ClientID, from.ClientSecret)
+	target := source
+	if req.from != req.to {
+		target = internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, to.TokenURL, to.APIURL, to.ClientID, to.ClientSecret)
+	}
+	_, err = internal.PromoteArtifacts(source, target, ids, internal.PromoteOptions{
+		From: req.from, To: req.to, Version: req.version, AsID: req.as, AsPackage: req.asPackage,
+		Deploy: req.deploy, Force: req.force, BackupDir: backupDir, Timeout: req.timeout,
+	}, os.Stdout)
+	return err
+}
+
+// promoteConnection reads the connection of profile name, given with flag.
+func promoteConnection(name, flag, home string) (internal.Connection, error) {
+	conn, err := internal.ResolveConnection(name, os.Getenv, home, internal.Config{})
+	if errors.Is(err, internal.ErrUnknownProfile) {
+		return internal.Connection{}, fmt.Errorf("%w %q (from %s): see inco profile list", internal.ErrUnknownProfile, name, flag)
+	}
+	return conn, err
 }
