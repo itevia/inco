@@ -565,6 +565,17 @@ func zipCopy(dir, id string) ([]byte, error) {
 // new header is wrapped at 72 bytes per line, as jar manifests require. The
 // line ending of the manifest is kept, and every other header is unchanged.
 func replaceSymbolicName(manifest []byte, id string) ([]byte, error) {
+	out, found := replaceManifestHeader(manifest, bundleSymbolicNameKey, id, true)
+	if !found {
+		return nil, ErrNoSymbolicName
+	}
+	return out, nil
+}
+
+// replaceManifestHeader replaces the value of the header key (such as
+// "Bundle-Name:") by value, keeping the directives after ';' when
+// keepDirectives is set. It reports false when the header is absent.
+func replaceManifestHeader(manifest []byte, key, value string, keepDirectives bool) ([]byte, bool) {
 	eol := "\n"
 	if bytes.Contains(manifest, []byte("\r\n")) {
 		eol = "\r\n"
@@ -575,27 +586,27 @@ func replaceSymbolicName(manifest []byte, id string) ([]byte, error) {
 	found := false
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if found || !strings.HasPrefix(line, bundleSymbolicNameKey) {
+		if found || !strings.HasPrefix(line, key) {
 			out = append(out, line)
 			continue
 		}
 		found = true
-		var value strings.Builder
-		value.WriteString(strings.TrimPrefix(line, bundleSymbolicNameKey))
+		var current strings.Builder
+		current.WriteString(strings.TrimPrefix(line, key))
 		for i+1 < len(lines) && strings.HasPrefix(lines[i+1], " ") {
 			i++
-			value.WriteString(lines[i][1:])
+			current.WriteString(lines[i][1:])
 		}
 		directives := ""
-		if _, after, ok := strings.Cut(value.String(), ";"); ok {
+		if _, after, ok := strings.Cut(current.String(), ";"); ok && keepDirectives {
 			directives = ";" + after
 		}
-		out = append(out, wrapManifestHeader(bundleSymbolicNameKey+" "+id+directives)...)
+		out = append(out, wrapManifestHeader(key+" "+value+directives)...)
 	}
 	if !found {
-		return nil, ErrNoSymbolicName
+		return manifest, false
 	}
-	return []byte(strings.Join(out, eol)), nil
+	return []byte(strings.Join(out, eol)), true
 }
 
 // wrapManifestHeader splits a header into a first line of at most 72 bytes

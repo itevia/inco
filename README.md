@@ -526,6 +526,67 @@ The update fails if the iFlow is locked, for example when someone has it open in
 
 If an artifact fails (invalid entry, missing local folder, rejected update), the other artifacts are still pushed and the command exits with an error.
 
+## Promote artifacts
+
+```
+inco promote --from <profile> --to <profile> [iFlow ID...]
+```
+
+`inco promote` moves iFlows from the tenant of one [connection profile](#connection-profiles) to the tenant of another, for example from dev to qua, then from qua to prod. The content goes straight from tenant to tenant, never through your local folder.
+
+```sh
+# Promote two iFlows from dev to qua, then deploy them on qua
+inco promote --from clientA_dev --to clientA_qua Payment_Inbound Payment_Outbound --deploy
+
+# In a project: promote the iFlows of inco.yaml, here those of one package
+inco promote --from clientA_qua --to clientA_prod --packages ItePayments
+```
+
+With IDs, no `inco.yaml` is needed. With no ID, the iFlows of `inco.yaml` are promoted, narrowed by `--artifacts` and `--packages` as in `inco pull`. The `version` key of `inco.yaml` is not used. `--from` and `--to` are both required. The global `--profile` flag, `INCO_PROFILE` and the `CPI_*` variables are not used.
+
+**On the source**, inco promotes what runs there. The iFlow must be deployed, its deployed version must be its current version, and no change may have been saved in its draft after the deployment. Otherwise it is refused, with the reason.
+
+`--version x.y.z`, with a single iFlow, promotes the current content of the iFlow when its current version is `x.y.z`, even if it is not deployed. The API of the tenant can only read the current version of an iFlow, so the content is that of the draft, as it is now.
+
+**On the target**, for each iFlow:
+
+| The iFlow on the target | What inco does |
+|---|---|
+| has the promoted content already | skips it: `already at 1.0.7` |
+| was changed by hand since inco promoted it there, or, with no record of a promotion, after its last deployment | refuses it, unless `--force` is given |
+| does not exist | creates it, with its package if needed, and keeps the parameter values of the source. It is never deployed: configure its parameters on the target, then deploy it |
+| otherwise | backs up its content, replaces it, saves the source version on the target, and keeps the configured parameters of the target |
+
+The comparison leaves out the configured parameters and the date comments that the tenant writes. The output shows each iFlow, such as `Payment_Inbound 1.0.6 -> 1.0.7 on clientA_prod`, then a summary.
+
+**Deployment.** Without `--deploy`, nothing is deployed: the target still runs its previous versions, and a promotion from the target takes the versions deployed there. With `--deploy`, each promoted iFlow is deployed, and inco waits until it is started or in error (`--timeout`, 5 minutes by default). An iFlow whose parameters could not be written back is never deployed. Its previous parameter values are saved in a file next to its backup, readable only by you, and they are never printed.
+
+**Backups.** Before an iFlow is replaced, its content is saved in `~/.inco/backups/<target profile>/<iFlow ID>/`, under `$INCO_HOME` when it is set:
+
+- `<version>-<date>.zip` holds the replaced content, and `<version>-<date>.json` records the iFlow, its package, its version, the version that replaced it, the source profile and the date;
+- `last-promoted.json` records what inco last promoted there; it is used to detect a change made by hand;
+- folders are created with mode 700, files with mode 600, and the 10 most recent backups of each iFlow are kept.
+
+`--backup-dir <folder>` keeps the backups and records elsewhere. In CI, keep that folder between runs, for example as a job artifact or a cache:
+
+```sh
+inco promote --from clientA_qua --to clientA_prod Payment_Inbound --deploy --backup-dir ./promote-backups
+```
+
+**Exit status.** inco goes on with the other iFlows after a refused or failed one. The command exits with a non-zero status when at least one iFlow was refused or failed.
+
+**Test within one tenant.** `--as <ID>` promotes a single iFlow under another ID, and `--as-package <ID>` into another package. The package ID may only contain letters, digits and `_`. Both are the only way to promote within one tenant, where the source iFlow is never changed:
+
+```sh
+inco promote --from clientA_dev --to clientA_dev Payment_Inbound --as Payment_Inbound_Promoted --as-package PromoteTest --version 1.0.7
+```
+
+**Limits.**
+
+- Only iFlows are promoted. Script collections, value mappings and other artifacts that an iFlow uses must already be on the target, at the right version.
+- Backups are only on the computer, or in the CI folder, that ran the promotion.
+- Only the current version of an iFlow can be read through the API, so an older saved version cannot be promoted.
+
 ## Deploy end-to-end test iFlows
 
 ```inco e2e deploy [--suite mock|live] [--timeout 5m]```
