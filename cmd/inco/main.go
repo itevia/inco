@@ -19,7 +19,9 @@ const (
 )
 
 func main() {
+	cli.VersionPrinter = func(*cli.Command) { fmt.Println(versionLine()) }
 	cmd := &cli.Command{
+		Version: versionLine(),
 		Commands: []*cli.Command{
 			{
 				Name:  "init",
@@ -326,6 +328,14 @@ func main() {
 							return runArtifactsRuntime(cmd.Args().First(), cmd.Bool("json"))
 						},
 					},
+				},
+			},
+			{
+				Name:  "version",
+				Usage: "print the version, commit and platform of this inco binary",
+				Action: func(context.Context, *cli.Command) error {
+					fmt.Println(versionLine())
+					return nil
 				},
 			},
 		},

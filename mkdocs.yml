@@ -1,0 +1,81 @@
+site_name: inco
+site_description: Keep the SAP Integration Suite iFlows of a project in git, compare them with the tenant, promote them and undo a promotion.
+site_url: https://itevia.github.io/inco/
+repo_url: https://github.com/itevia/inco
+repo_name: itevia/inco
+edit_uri: edit/main/docs/
+docs_dir: docs
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - content.tabs.link
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Light mode
+
+plugins:
+  - search
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+exclude_docs: |
+  requirements.txt
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Why inco: index.md
+  - Installation: install.md
+  - Get started: get-started.md
+  - From the SAP web UI to inco: sap-ui-to-inco.md
+  - Concepts:
+      - Tenants and connections: concepts/connections.md
+      - The manifest inco.yaml: concepts/manifest.md
+      - Drafts and versions: concepts/versions.md
+      - How inco compares: concepts/comparison.md
+      - Backups and records: concepts/backups.md
+  - Guides:
+      - A team and CI: guides/team-and-ci.md
+      - Promote from dev to prod: guides/promotion.md
+      - Undo a promotion: guides/undo-a-promotion.md
+      - End-to-end tests: guides/e2e-tests.md
+      - Several clients: guides/several-clients.md
+      - Windows: guides/windows.md
+  - Commands:
+      - Overview: commands.md
+      - Project: commands/project.md
+      - Compare: commands/compare.md
+      - Inspect the tenant: commands/inspect.md
+      - Promote and revert: commands/promote.md
+      - End-to-end tests: commands/e2e.md
+      - Profiles: commands/profile.md

@@ -1,0 +1,41 @@
+version: 2
+
+project_name: inco
+
+builds:
+  - id: inco
+    main: ./cmd/inco
+    binary: inco
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Tag }} -X main.commit={{ .ShortCommit }} -X main.date={{ .CommitDate }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - id: inco
+    # No version in the name: the install scripts download
+    # https://github.com/itevia/inco/releases/latest/download/<name>.
+    name_template: "inco_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE.md
+      - THIRD_PARTY_LICENSES
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  use: github-native
+
+release:
+  github:
+    owner: itevia
+    name: inco

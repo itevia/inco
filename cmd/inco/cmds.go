@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -219,7 +220,16 @@ func runStatus(selection artifactSelection) (exit int, err error) {
 	if _, err := os.Stdout.Write(out.Bytes()); err != nil {
 		return 0, err
 	}
+	printLineEndingNote(internal.LineEndingFiles(entries))
 	return internal.ProjectStatusExit(entries), nil
+}
+
+// printLineEndingNote prints on stderr the note about files that differ only
+// by line endings, when there are some.
+func printLineEndingNote(n int) {
+	if note := internal.LineEndingNote(n); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 }
 
 // runDiff prints the line differences between the tenant and the selected
@@ -233,6 +243,7 @@ func runDiff(selection artifactSelection) (exit int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	printLineEndingNote(internal.LineEndingFiles(entries))
 	return internal.ProjectStatusExit(entries), nil
 }
 
@@ -397,7 +408,7 @@ func readClientSecret(fromStdin bool) (string, error) {
 	}
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return "", fmt.Errorf("stdin is not a terminal: give the client secret on stdin with --client-secret-stdin")
+		return "", fmt.Errorf("stdin is not a terminal: give the client secret on stdin with --client-secret-stdin%s", noTerminalHint(runtime.GOOS))
 	}
 	fmt.Fprint(os.Stderr, "Client secret: ")
 	secret, err := term.ReadPassword(fd)
@@ -478,6 +489,9 @@ func runConfigValidate() (int, error) {
 		return 0, err
 	}
 	validation := internal.ValidateManifest(data)
+	if finding, ok := internal.CheckLineEndingRule("."); ok {
+		validation.Findings = append(validation.Findings, finding)
+	}
 	if err := internal.RenderValidation(validation, configPath, os.Stdout); err != nil {
 		return 0, err
 	}
@@ -525,12 +539,27 @@ func runInit(packagesSet bool, packages []string) error {
 	if err := writeNewFile(configPath, content); err != nil {
 		return err
 	}
+	attributes, err := internal.EnsureGitAttributes(".")
+	if err != nil {
+		return fmt.Errorf("created %s, but writing %s failed: %w; add the line %q to it", configPath, internal.GitAttributesFile, err, internal.LineEndingRule)
+	}
 	if len(packageIDs) == 0 {
 		fmt.Printf("created %s with no artifact\n", configPath)
+	} else {
+		fmt.Printf("created %s with %d %s from %d %s\n", configPath,
+			len(iflows), plural(len(iflows), "iFlow", "iFlows"), len(packageIDs), plural(len(packageIDs), "package", "packages"))
+	}
+	switch attributes {
+	case internal.GitAttributesCreated:
+		fmt.Printf("created %s: git keeps the artifacts as on the tenant, without line-ending conversion\n", internal.GitAttributesFile)
+	case internal.GitAttributesCompleted:
+		fmt.Printf("added %q to %s: git keeps the artifacts as on the tenant, without line-ending conversion\n", internal.LineEndingRule, internal.GitAttributesFile)
+	default:
+		fmt.Printf("%s already keeps the artifacts without line-ending conversion\n", internal.GitAttributesFile)
+	}
+	if len(packageIDs) == 0 {
 		return nil
 	}
-	fmt.Printf("created %s with %d %s from %d %s\n", configPath,
-		len(iflows), plural(len(iflows), "iFlow", "iFlows"), len(packageIDs), plural(len(packageIDs), "package", "packages"))
 	if len(iflows) > 0 {
 		fmt.Println("next: inco pull")
 	}
@@ -602,8 +631,11 @@ func runArtifactsStatus(id, path, version string) (identical bool, err error) {
 	status := contents.Status()
 	var out bytes.Buffer
 	internal.RenderStatus(status, &out)
-	_, err = os.Stdout.Write(out.Bytes())
-	return status.Identical(), err
+	if _, err = os.Stdout.Write(out.Bytes()); err != nil {
+		return false, err
+	}
+	printLineEndingNote(len(status.LineEndingsOnly))
+	return status.Identical(), nil
 }
 
 // runArtifactsDiff prints the line differences between the tenant and the local
@@ -614,9 +646,12 @@ func runArtifactsDiff(id, path, version string) (identical bool, err error) {
 		return false, err
 	}
 	var out bytes.Buffer
-	internal.RenderDiff(contents, &out, useColors())
-	_, err = os.Stdout.Write(out.Bytes())
-	return contents.Status().Identical(), err
+	lineEndingFiles := internal.RenderDiff(contents, &out, useColors())
+	if _, err = os.Stdout.Write(out.Bytes()); err != nil {
+		return false, err
+	}
+	printLineEndingNote(lineEndingFiles)
+	return contents.Status().Identical(), nil
 }
 
 // useColors reports whether stdout is a terminal and NO_COLOR is not set.
@@ -625,7 +660,16 @@ func useColors() bool {
 		return false
 	}
 	info, err := os.Stdout.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return err == nil && info.Mode()&os.ModeCharDevice != 0 && enableColors()
+}
+
+// noTerminalHint is added to the errors raised when stdin is not a terminal:
+// on Windows, Git Bash (mintty) is not one for inco.
+func noTerminalHint(goos string) string {
+	if goos == "windows" {
+		return " (Git Bash is not a terminal for inco: use PowerShell or Windows Terminal, or the flag)"
+	}
+	return ""
 }
 
 func artifactTypeNames() []string {
@@ -821,7 +865,7 @@ func revertWith(req revertRequest, stdin io.Reader, interactive bool, stdout, st
 		return err
 	}
 	if !req.yes && !interactive {
-		return errors.New("stdin is not a terminal: give --yes to restore without confirmation")
+		return fmt.Errorf("stdin is not a terminal: give --yes to restore without confirmation%s", noTerminalHint(runtime.GOOS))
 	}
 	client := internal.NewBTPClient(&http.Client{Timeout: downloadTimeout}, conn.TokenURL, conn.APIURL, conn.ClientID, conn.ClientSecret)
 	plan, err := internal.PrepareRevert(client, backup, opts)

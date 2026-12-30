@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -604,11 +605,9 @@ func TestPromoteBackupNotWritable(t *testing.T) {
 	dev, qua, opts := promoteSetup(t)
 	locked := filepath.Join(opts.BackupDir, "qua", "X")
 	require.NoError(t, os.MkdirAll(locked, 0o700))
+	skipReadOnlyFolders(t)
 	require.NoError(t, os.Chmod(locked, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	if os.Geteuid() == 0 {
-		t.Skip("root writes in a read-only folder")
-	}
 	results, out, err := promote(t, dev, qua, opts, "X")
 	require.ErrorIs(t, err, ErrPromoteFailed)
 	require.Equal(t, PromoteFailed, results[0].State)
@@ -732,11 +731,28 @@ func TestValidatePromoteNames(t *testing.T) {
 	require.Error(t, ValidatePromoteTargetPath("p", []string{"a/b"}))
 }
 
+// assertMode checks the Unix mode of path. Windows does not apply Unix
+// modes, so it only checks that path exists there.
 func assertMode(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)
 	require.NoError(t, err)
+	if runtime.GOOS == "windows" {
+		return
+	}
 	require.Equal(t, mode, info.Mode().Perm(), path)
+}
+
+// skipReadOnlyFolders skips a test that relies on a folder with mode 500:
+// root writes in it, and Windows does not apply Unix modes.
+func skipReadOnlyFolders(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not apply Unix modes to folders")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root writes in a read-only folder")
+	}
 }
 
 func mustRead(t *testing.T, path string) []byte {

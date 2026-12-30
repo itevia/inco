@@ -46,6 +46,24 @@ type ArtifactStatus struct {
 	Modified          []string
 	LocalOnly         []string
 	RemoteOnly        []string
+	// LineEndingsOnly holds the modified files whose contents are the same
+	// once every CRLF is replaced by LF.
+	LineEndingsOnly map[string]bool
+}
+
+// lineEndingsOnly reports whether a and b differ only by CRLF versus LF.
+func lineEndingsOnly(a, b []byte) bool {
+	return !bytes.Equal(a, b) && bytes.Equal(bytes.ReplaceAll(a, []byte("\r\n"), []byte("\n")), bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")))
+}
+
+// LineEndingNote is the note printed on stderr when n files differ only by
+// line endings, or "" when n is 0.
+func LineEndingNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("note: %d %s only by line endings: git may have converted them, see %s",
+		n, pluralForm(n, "file differs", "files differ"), LineEndingsGuide)
 }
 
 // Identical reports whether the local and remote contents are the same.
@@ -131,6 +149,12 @@ func (c ArtifactContents) Status() ArtifactStatus {
 			status.LocalOnly = append(status.LocalOnly, path)
 		case !bytes.Equal(remote, c.Local[path]):
 			status.Modified = append(status.Modified, path)
+			if lineEndingsOnly(remote, c.Local[path]) {
+				if status.LineEndingsOnly == nil {
+					status.LineEndingsOnly = map[string]bool{}
+				}
+				status.LineEndingsOnly[path] = true
+			}
 		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(c.Remote)) {
@@ -244,7 +268,14 @@ func RenderStatus(status ArtifactStatus, w io.Writer) {
 	fmt.Fprintf(w, "  remote  %s\n", status.RemoteFingerprint)
 	for _, group := range status.groups() {
 		for _, path := range group.paths {
-			fmt.Fprintf(w, "  %-11s  %s\n", group.label, path)
+			fmt.Fprintf(w, "  %-11s  %s%s\n", group.label, path, status.lineEndingSuffix(path))
 		}
 	}
+}
+
+func (s ArtifactStatus) lineEndingSuffix(path string) string {
+	if s.LineEndingsOnly[path] {
+		return " (line endings only)"
+	}
+	return ""
 }

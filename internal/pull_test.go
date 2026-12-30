@@ -245,3 +245,41 @@ func TestPullChangedArtifacts(t *testing.T) {
 		require.Empty(t, client.downloaded)
 	})
 }
+
+func TestPullRefusesCaseCollisions(t *testing.T) {
+	archive := buildZip(t, map[string]string{
+		"src/main/resources/script/Mapping.groovy": "A",
+		"src/main/resources/script/mapping.groovy": "B",
+	})
+	root := t.TempDir()
+	dir := filepath.Join(root, packagesDir, "pkg", "X")
+	writeFiles(t, dir, map[string]string{"keep.txt": "local"})
+	client := &downloaderMock{contents: map[string][]byte{"X": archive}}
+	artifacts := []Artifact{{ID: "X", Package: "pkg", Version: "active"}}
+
+	err := PullArtifacts(client, root, artifacts)
+	require.Error(t, err)
+	require.Equal(t, "local", readFile(t, filepath.Join(dir, "keep.txt")), "the local folder is unchanged")
+
+	err = PullChangedArtifacts(client, root, artifacts)
+	require.Error(t, err)
+	require.Equal(t, "local", readFile(t, filepath.Join(dir, "keep.txt")))
+
+	// The names are given in the same order, whatever the order of the archive.
+	for _, names := range [][]string{{"a/Mapping.groovy", "a/mapping.groovy"}, {"a/mapping.groovy", "a/Mapping.groovy"}} {
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
+		for _, name := range names {
+			_, err := w.Create(name)
+			require.NoError(t, err)
+		}
+		require.NoError(t, w.Close())
+		require.EqualError(t, checkCaseCollisions(buf.Bytes()),
+			"the archive holds a/Mapping.groovy and a/mapping.groovy, which differ only by case: macOS and Windows would write them as one file")
+	}
+
+	// The comparison still works on such an archive.
+	contents, err := LoadArtifact(client, StatusTarget{ID: "X", Version: "active", Dir: dir})
+	require.NoError(t, err)
+	require.False(t, contents.Status().Identical())
+}

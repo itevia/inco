@@ -243,15 +243,44 @@ func TestParseSuites(t *testing.T) {
 	require.ErrorContains(t, err, "mock, live")
 }
 
-// TestReadmeManifestExample keeps the manifest example of README.md loadable and valid.
-func TestReadmeManifestExample(t *testing.T) {
-	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
+// docsManifests returns the YAML blocks of the documentation that hold an
+// inco.yaml, by file.
+func docsManifests(t *testing.T) map[string][]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "docs", "*", "*.md"))
 	require.NoError(t, err)
-	text := string(readme)
-	start := strings.Index(text, "```\ntokenURL:")
-	require.NotEqual(t, -1, start, "manifest example not found in README.md")
-	block := text[start+len("```\n"):]
-	block = block[:strings.Index(block, "```")]
+	top, err := filepath.Glob(filepath.Join("..", "docs", "*.md"))
+	require.NoError(t, err)
+	blocks := map[string][]string{}
+	for _, file := range append(files, top...) {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		parts := strings.Split(string(content), "```yaml\n")
+		for _, part := range parts[1:] {
+			block := part[:strings.Index(part, "```")]
+			if strings.HasPrefix(block, "artifacts:") || strings.HasPrefix(block, "tokenURL:") {
+				blocks[file] = append(blocks[file], block)
+			}
+		}
+	}
+	return blocks
+}
+
+// docsE2EManifest returns the end-to-end manifest example of the documentation.
+func docsE2EManifest(t *testing.T) string {
+	t.Helper()
+	for _, block := range docsManifests(t)[filepath.Join("..", "docs", "concepts", "manifest.md")] {
+		if strings.Contains(block, "<SECURED IFLOW ID>") {
+			return block
+		}
+	}
+	t.Fatal("end-to-end manifest example not found in docs/concepts/manifest.md")
+	return ""
+}
+
+// TestDocsManifestExample keeps the manifest example of the documentation loadable and valid.
+func TestDocsManifestExample(t *testing.T) {
+	block := docsE2EManifest(t)
 
 	cfg := mustLoadConfig(t, []byte(block))
 	require.Len(t, cfg.Artifacts, 3)

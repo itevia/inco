@@ -10,8 +10,15 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
+      - name: Keep line endings as in the repository
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - name: Checkout code
         uses: actions/checkout@v4
       - name: Setup Go
@@ -20,3 +27,11 @@ jobs:
           go-version: '1.26.3'
       - name: Run tests
         run: go test ./...
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Check install.sh
+        run: shellcheck install.sh

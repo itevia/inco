@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +23,8 @@ type Finding struct {
 	Path    string
 	Message string
 	Warning bool
+	// File, when set, is the file of a finding outside the manifest; it has no line.
+	File string
 }
 
 // Validation is the result of ValidateManifest. Artifacts is the number of
@@ -308,6 +312,9 @@ func RenderValidation(validation Validation, path string, w io.Writer) error {
 	warnings := 0
 	for _, f := range validation.Findings {
 		location := fmt.Sprintf("%s:%d", path, f.Line)
+		if f.File != "" {
+			location = f.File
+		}
 		if f.Path != "" {
 			location += ": " + f.Path
 		}
@@ -329,6 +336,29 @@ func RenderValidation(validation Validation, path string, w io.Writer) error {
 	}
 	_, err := fmt.Fprintf(w, "%s is valid: %d %s%s\n", path, validation.Artifacts, pluralWord(validation.Artifacts, "artifact"), warningText)
 	return err
+}
+
+// CheckLineEndingRule returns a warning when dir is in a git repository and
+// its .gitattributes does not turn off line-ending conversion for packages/.
+func CheckLineEndingRule(dir string) (Finding, bool) {
+	if !InGitRepository(dir) {
+		return Finding{}, false
+	}
+	content, err := os.ReadFile(filepath.Join(dir, GitAttributesFile))
+	if err == nil && HasLineEndingRule(content) {
+		return Finding{}, false
+	}
+	return Finding{File: GitAttributesFile, Warning: true, Message: fmt.Sprintf(
+		"git may convert the line endings of the artifacts under packages/; to keep them as on the tenant: "+
+			"1. add the line %q to %s, 2. run inco pull again to restore the files, 3. commit both (see %s)",
+		LineEndingRule, GitAttributesFile, LineEndingsGuide)}, true
+}
+
+func pluralForm(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func pluralWord(n int, word string) string {

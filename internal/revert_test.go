@@ -379,11 +379,9 @@ func TestRevertFailuresBeforeUpload(t *testing.T) {
 	require.NoError(t, err)
 	plan, err = PrepareRevert(qua, backup, opts)
 	require.NoError(t, err)
+	skipReadOnlyFolders(t)
 	require.NoError(t, os.Chmod(opts.Dir(), 0o500))
 	t.Cleanup(func() { _ = os.Chmod(opts.Dir(), 0o700) })
-	if os.Geteuid() == 0 {
-		t.Skip("root writes in a read-only folder")
-	}
 	_, err = ApplyRevert(qua, plan, opts)
 	require.ErrorContains(t, err, "backup of X 1.0.7, nothing changed on qua")
 	require.False(t, qua.called("upload"))
