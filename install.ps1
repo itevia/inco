@@ -40,8 +40,14 @@
         Write-Host "Downloading $asset ($version)"
         $zip = Join-Path $tmp $asset
         $sums = Join-Path $tmp 'checksums.txt'
-        Invoke-WebRequest -UseBasicParsing -Uri "$url/$asset" -OutFile $zip
-        Invoke-WebRequest -UseBasicParsing -Uri "$url/checksums.txt" -OutFile $sums
+        foreach ($file in @(@{ Name = $asset; Path = $zip }, @{ Name = 'checksums.txt'; Path = $sums })) {
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri "$url/$($file.Name)" -OutFile $file.Path
+            }
+            catch {
+                throw "inco install: cannot download $url/$($file.Name) ($($_.Exception.Message)); check that release $version exists and holds $($file.Name): https://github.com/$repo/releases"
+            }
+        }
 
         $line = Get-Content $sums | Where-Object { ($_ -split '\s+')[1] -eq $asset } | Select-Object -First 1
         if (-not $line) { throw "inco install: $asset is not listed in checksums.txt" }
