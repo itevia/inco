@@ -1,5 +1,9 @@
 name: Go CI
 
+# Tests run on Ubuntu and Windows. macOS runners start late and run slowly, so
+# macOS is tested only on demand:
+#   - add the label test-macos to a pull request (its next runs include macOS);
+#   - or run this workflow by hand (Actions > Go CI > Run workflow) with "macos" checked.
 on:
   push:
     branches:
@@ -7,13 +11,22 @@ on:
   pull_request:
     branches:
       - main
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the tests on macOS
+        type: boolean
+        default: false
 
 jobs:
   test:
+    # A label other than test-macos does not run the tests again.
+    if: github.event.action != 'labeled' || github.event.label.name == 'test-macos'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((inputs.macos || contains(github.event.pull_request.labels.*.name, 'test-macos')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Keep line endings as in the repository
@@ -29,6 +42,7 @@ jobs:
         run: go test ./...
 
   scripts:
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

@@ -64,8 +64,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading $asset ($version)"
-download "$url/$asset" "$tmp/$asset" || fail "cannot download $url/$asset"
-download "$url/checksums.txt" "$tmp/checksums.txt" || fail "cannot download $url/checksums.txt"
+for file in "$asset" checksums.txt; do
+	download "$url/$file" "$tmp/$file" ||
+		fail "cannot download $url/$file; check that release $version exists and holds $file: https://github.com/$repo/releases"
+done
 
 expected="$(awk -v name="$asset" '$2 == name { print $1 }' "$tmp/checksums.txt")"
 [ -n "$expected" ] || fail "$asset is not listed in checksums.txt"
