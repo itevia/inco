@@ -1,0 +1,2 @@
+# Shell scripts run on Linux and macOS: keep LF even in a Windows checkout.
+install.sh text eol=lf

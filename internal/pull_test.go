@@ -245,3 +245,31 @@ func TestPullChangedArtifacts(t *testing.T) {
 		require.Empty(t, client.downloaded)
 	})
 }
+
+func TestPullRefusesCaseCollisions(t *testing.T) {
+	archive := buildZip(t, map[string]string{
+		"src/main/resources/script/Mapping.groovy": "A",
+		"src/main/resources/script/mapping.groovy": "B",
+	})
+	root := t.TempDir()
+	dir := filepath.Join(root, packagesDir, "pkg", "X")
+	writeFiles(t, dir, map[string]string{"keep.txt": "local"})
+	client := &downloaderMock{contents: map[string][]byte{"X": archive}}
+	artifacts := []Artifact{{ID: "X", Package: "pkg", Version: "active"}}
+
+	err := PullArtifacts(client, root, artifacts)
+	require.Error(t, err)
+	require.Equal(t, "local", readFile(t, filepath.Join(dir, "keep.txt")), "the local folder is unchanged")
+
+	err = PullChangedArtifacts(client, root, artifacts)
+	require.Error(t, err)
+	require.Equal(t, "local", readFile(t, filepath.Join(dir, "keep.txt")))
+
+	collision := checkCaseCollisions(archive)
+	require.ErrorContains(t, collision, "src/main/resources/script/Mapping.groovy and src/main/resources/script/mapping.groovy, which differ only by case")
+
+	// The comparison still works on such an archive.
+	contents, err := LoadArtifact(client, StatusTarget{ID: "X", Version: "active", Dir: dir})
+	require.NoError(t, err)
+	require.False(t, contents.Status().Identical())
+}

@@ -101,3 +101,11 @@ func TestRevertCommandLocalChecks(t *testing.T) {
 	require.Error(t, err)
 	require.NotZero(t, requests.Load())
 }
+
+func TestNoTerminalHint(t *testing.T) {
+	require.Equal(t, "", noTerminalHint("linux"))
+	require.Equal(t, "", noTerminalHint("darwin"))
+	hint := noTerminalHint("windows")
+	require.Contains(t, hint, "Git Bash")
+	require.Contains(t, hint, "PowerShell or Windows Terminal")
+}

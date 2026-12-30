@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,12 +29,8 @@ func TestProfileFilesRoundTrip(t *testing.T) {
 	require.NoError(t, SaveProfileCredentials(home, creds))
 	require.NoError(t, SaveProfileConfig(home, cfg))
 
-	info, err := os.Stat(home)
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
-	info, err = os.Stat(filepath.Join(home, "credentials.yaml"))
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	assertMode(t, home, 0o700)
+	assertMode(t, filepath.Join(home, "credentials.yaml"), 0o600)
 
 	gotCfg, err := LoadProfileConfig(home)
 	require.NoError(t, err)
@@ -48,6 +45,9 @@ func TestProfileFilesRoundTrip(t *testing.T) {
 }
 
 func TestProfileCredentialsUnsafeMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not apply Unix modes, and inco does not check them there")
+	}
 	for _, mode := range []os.FileMode{0o644, 0o640, 0o604} {
 		home := t.TempDir()
 		path := filepath.Join(home, "credentials.yaml")
@@ -145,9 +145,11 @@ func TestResolveConnectionErrors(t *testing.T) {
 	_, err = ResolveConnection("C", envOf(nil), home, Config{})
 	require.ErrorContains(t, err, `profile "C" has no credentials`)
 
-	require.NoError(t, os.Chmod(filepath.Join(home, "credentials.yaml"), 0o644))
-	_, err = ResolveConnection("", envOf(nil), home, Config{})
-	require.ErrorIs(t, err, ErrUnsafeFile)
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(filepath.Join(home, "credentials.yaml"), 0o644))
+		_, err = ResolveConnection("", envOf(nil), home, Config{})
+		require.ErrorIs(t, err, ErrUnsafeFile)
+	}
 }
 
 func TestResolveConnectionIgnored(t *testing.T) {

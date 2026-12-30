@@ -25,6 +25,18 @@ type EntryStatus struct {
 	Dir      string
 	State    EntryState
 	Err      error
+	// LineEndingFiles is the number of files of a DIFFERENT entry that differ
+	// only by line endings.
+	LineEndingFiles int
+}
+
+// LineEndingFiles is the number of files of entries that differ only by line endings.
+func LineEndingFiles(entries []EntryStatus) int {
+	n := 0
+	for _, entry := range entries {
+		n += entry.LineEndingFiles
+	}
+	return n
 }
 
 // ProjectStatus authenticates once, then compares each artifact with the
@@ -53,6 +65,9 @@ func CompareProject(client IArtifactDownloader, rootDir string, artifacts []Arti
 		entry := EntryStatus{Artifact: artifact, Dir: ArtifactDir(rootDir, artifact)}
 		var contents ArtifactContents
 		entry.State, contents, entry.Err = compareEntry(client, entry.Dir, artifact)
+		if entry.State == StateDifferent {
+			entry.LineEndingFiles = len(contents.Status().LineEndingsOnly)
+		}
 		visit(entry, contents)
 	}
 	return nil
@@ -90,6 +105,9 @@ func RenderProjectStatus(entries []EntryStatus, w io.Writer) error {
 		last := entry.Dir
 		if entry.State == StateError {
 			last = fmt.Sprint(entry.Err)
+		}
+		if n := entry.LineEndingFiles; n > 0 {
+			last += fmt.Sprintf(" (%d %s only by line endings)", n, pluralForm(n, "file differs", "files differ"))
 		}
 		cells := []string{string(entry.State), entry.Artifact.ID, "(" + entry.Artifact.Version + ")", last}
 		for i, cell := range cells {

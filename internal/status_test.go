@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -154,7 +155,11 @@ func TestCompareArtifact(t *testing.T) {
 	t.Run("symbolic link", func(t *testing.T) {
 		target, client := setup(t, buildZip(t, files))
 		link := filepath.Join(t.TempDir(), "link")
-		require.NoError(t, os.Symlink(target.Dir, link))
+		if err := os.Symlink(target.Dir, link); err != nil && runtime.GOOS == "windows" {
+			t.Skip("creating a symbolic link needs the developer mode or administrator rights on Windows")
+		} else {
+			require.NoError(t, err)
+		}
 		target.Dir = link
 		status, err := compareArtifact(client, target)
 		require.NoError(t, err)

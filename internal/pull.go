@@ -82,7 +82,7 @@ func pullChangedArtifact(client IArtifactDownloader, dir string, artifact Artifa
 	case fingerprintContent(local) == fingerprintContent(remote):
 		return false, nil
 	}
-	return true, replaceWithArchive(data, dir)
+	return true, writeArchive(data, dir)
 }
 
 // ArtifactDir returns the folder where the artifact content is stored.
@@ -98,7 +98,35 @@ func pullArtifact(client IArtifactDownloader, rootDir string, artifact Artifact)
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	return replaceWithArchive(data, ArtifactDir(rootDir, artifact))
+	return writeArchive(data, ArtifactDir(rootDir, artifact))
+}
+
+// writeArchive refuses names that macOS and Windows would write as one file,
+// then replaces dir with the archive.
+func writeArchive(data []byte, dir string) error {
+	if err := checkCaseCollisions(data); err != nil {
+		return err
+	}
+	return replaceWithArchive(data, dir)
+}
+
+// checkCaseCollisions refuses an archive holding two paths that differ only
+// by letter case, such as script/Mapping.groovy and script/mapping.groovy.
+func checkCaseCollisions(data []byte) error {
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return fmt.Errorf("invalid archive: %w", err)
+	}
+	seen := map[string]string{}
+	for _, file := range reader.File {
+		name := strings.TrimSuffix(strings.ReplaceAll(file.Name, `\`, "/"), "/")
+		key := strings.ToLower(name)
+		if other, ok := seen[key]; ok && other != name {
+			return fmt.Errorf("the archive holds %s and %s, which differ only by case: macOS and Windows would write them as one file", other, name)
+		}
+		seen[key] = name
+	}
+	return nil
 }
 
 // replaceWithArchive validates every zip entry before touching the disk, then

@@ -3,8 +3,6 @@ package internal
 import (
 	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -151,13 +149,13 @@ func TestValidateManifestEveryKey(t *testing.T) {
 		}
 	}
 
-	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
-	require.NoError(t, err)
-	text := string(readme)
-	start := strings.Index(text, "```\ntokenURL:")
-	block := text[start+len("```\n"):]
-	block = block[:strings.Index(block, "```")]
-	require.Empty(t, ValidateManifest([]byte(block)).Findings)
+	manifests := docsManifests(t)
+	require.NotEmpty(t, manifests)
+	for file, blocks := range manifests {
+		for _, block := range blocks {
+			require.Empty(t, ValidateManifest([]byte(block)).Findings, "%s:\n%s", file, block)
+		}
+	}
 
 	require.Empty(t, ValidateManifest(nil).Findings)
 	require.Empty(t, ValidateManifest([]byte("# only a comment\n")).Findings)

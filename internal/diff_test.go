@@ -47,7 +47,7 @@ func TestRenderDiff(t *testing.T) {
 		"empty file":     {nil, map[string]string{"empty": ""}, heading + "local only   empty\n"},
 		"binary":         {map[string]string{"t.jar": "PK\x00secret"}, map[string]string{"t.jar": "text"}, heading + "modified     t.jar\nBinary files differ\n"},
 		"binary, added":  {nil, map[string]string{"t.jar": "PK\x00"}, heading + "local only   t.jar\nBinary files differ\n"},
-		"line endings":   {map[string]string{"a": "x\r\n"}, map[string]string{"a": "x\n"}, heading + "modified     a\n--- tenant/a\n+++ local/a\n@@ -1 +1 @@\n-x\r\n+x\n"},
+		"line endings":   {map[string]string{"a": "x\r\n"}, map[string]string{"a": "x\n"}, heading + "modified     a (line endings only)\n--- tenant/a\n+++ local/a\n@@ -1 +1 @@\n-x\r\n+x\n"},
 		"final new line": {map[string]string{"a": "x\n"}, map[string]string{"a": "x"}, heading + "modified     a\n--- tenant/a\n+++ local/a\n@@ -1 +1 @@\n-x\n+x\n\\ No newline at end of file\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
