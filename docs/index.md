@@ -1,6 +1,6 @@
 # Why inco
 
-**inco** keeps the SAP Integration Suite iFlows of a project in git, compares them with the tenant, moves them from one tenant to another, and undoes a promotion. It is one program for Linux, macOS and Windows, and it works the same on your computer and in CI.
+**inco** keeps the SAP Integration Suite iFlows of a project in git, compares them with the tenant, promotes them from one tenant to another, and reverts a promotion. It is one program for Linux, macOS and Windows, and it works the same on your computer and in CI.
 
 ## Before and after
 

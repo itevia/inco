@@ -122,7 +122,8 @@ func checkCaseCollisions(data []byte) error {
 		name := strings.TrimSuffix(strings.ReplaceAll(file.Name, `\`, "/"), "/")
 		key := strings.ToLower(name)
 		if other, ok := seen[key]; ok && other != name {
-			return fmt.Errorf("the archive holds %s and %s, which differ only by case: macOS and Windows would write them as one file", other, name)
+			first, second := min(other, name), max(other, name)
+			return fmt.Errorf("the archive holds %s and %s, which differ only by case: macOS and Windows would write them as one file", first, second)
 		}
 		seen[key] = name
 	}

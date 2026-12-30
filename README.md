@@ -1,6 +1,6 @@
 # inco
 
-**inco** keeps the SAP Integration Suite iFlows of a project in git, compares them with the tenant, promotes them from one tenant to another, and undoes a promotion. One program for Linux, macOS and Windows, on your computer and in CI.
+**inco** keeps the SAP Integration Suite iFlows of a project in git, compares them with the tenant, promotes them from one tenant to another, and reverts a promotion. One program for Linux, macOS and Windows, on your computer and in CI.
 
 ```
 $ inco status
